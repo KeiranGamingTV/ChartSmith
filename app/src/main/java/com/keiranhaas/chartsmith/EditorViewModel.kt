@@ -22,9 +22,16 @@ import kotlin.math.roundToInt
 val META_KEYS = listOf("Name", "Artist", "Album", "Charter", "Genre", "Year")
 val SNAPS = listOf(4, 8, 12, 16, 24, 32, 48, 64)
 
-data class Document(val chart: Chart, val meta: Map<String, String>, val shiftMs: Int = 0)
+data class Document(
+    val chart: Chart,
+    val meta: Map<String, String>,
+    val shiftMs: Int = 0,
+    val drumMode: DrumMode = DrumMode.FOUR
+)
 
-private data class Loaded(val saved: Document, val ini: String, val draft: Document?)
+private class Parsed(val doc: Document, val ini: String, val midi: Boolean, val both: Boolean)
+
+private data class Loaded(val saved: Document, val ini: String, val draft: Document?, val parsed: Parsed)
 
 class EditorViewModel(app: Application) : AndroidViewModel(app) {
     val library = Library(app)
@@ -55,6 +62,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         private set
     private var anchor: Int? = null
     private var clipboard by mutableStateOf<Pair<Track, Int>?>(null)
+    private var clipDrums = false
 
     private val undoStack = ArrayDeque<Document>()
     private val redoStack = ArrayDeque<Document>()
@@ -65,6 +73,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     val canPaste get() = clipboard != null
 
     private var ini = ""
+
+    var isMidi by mutableStateOf(false)
+        private set
+    var placeFlags by mutableIntStateOf(0)
+    var twoKick by mutableStateOf(false)
+    val isDrums get() = instrument == "Drums"
+    val drumMode get() = document.drumMode
 
     private val engine = AudioEngine()
     private val loader = AudioLoader(app)
@@ -280,28 +295,53 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun parse(dir: SongDir): Pair<Document, String>? {
-        val bytes = dir.read(CHART_FILE) ?: return null
-        val chart = Chart.parse(decode(bytes))
+    private fun iniDrumMode(text: String): DrumMode? {
+        val pro = iniGet(text, "pro_drums").equals("true", true)
+        val five = iniGet(text, "five_lane_drums").equals("true", true)
+        return when {
+            pro && !five -> DrumMode.PRO
+            five && !pro -> DrumMode.FIVE
+            else -> null
+        }
+    }
+
+    private fun parse(dir: SongDir): Parsed? {
         val iniText = dir.read(INI_FILE)?.let(::decode).orEmpty()
+        val chartBytes = dir.read(CHART_FILE)
+        val midBytes = dir.read(MID_FILE)
+        val midi = chartBytes == null
+        val fromIni = iniDrumMode(iniText)
+        val chart: Chart
+        val mode: DrumMode
+        if (chartBytes != null) {
+            chart = Chart.parse(decode(chartBytes))
+            mode = fromIni ?: detectDrumMode(chart)
+        } else if (midBytes != null) {
+            val threshold = iniGet(iniText, "hopo_frequency")?.toIntOrNull()
+            val read = MidiCodec.read(midBytes, fromIni, threshold)
+            chart = read.first
+            mode = read.second
+        } else return null
         val meta = META_KEYS.associateWith { iniGet(iniText, it.lowercase()) ?: chart.meta(it) }
         val delay = iniGet(iniText, "delay")?.toIntOrNull()?.takeIf { it != 0 }
         val shift = delay ?: (chart.offsetSeconds * 1000).roundToInt()
-        return Document(chart, meta, shift) to iniText
+        return Parsed(Document(chart, meta, shift, mode), iniText, midi, chartBytes != null && midBytes != null)
     }
 
     fun open(dir: SongDir) = io {
         val loaded = withContext(Dispatchers.IO) {
-            val (current, iniText) = parse(dir) ?: error(
-                if (dir.files().any { it.equals("notes.mid", true) }) "MIDI support arrives in stage 3."
-                else "No notes.chart in this folder."
-            )
-            val draft = runCatching { parse(safety.draft(dir))?.first }.getOrNull()
-            Loaded(current, iniText, draft?.takeIf { it != current })
+            val parsed = parse(dir) ?: error("No notes.chart or notes.mid in this folder.")
+            val current = parsed.doc
+            val draft = runCatching { parse(safety.draft(dir))?.doc }.getOrNull()
+            Loaded(current, parsed.ini, draft?.takeIf { it != current }, parsed)
         }
         resetAudio()
 
         ini = loaded.ini
+        isMidi = loaded.parsed.midi
+        placeFlags = 0
+        twoKick = false
+        if (loaded.parsed.both) message = "Found both notes.chart and notes.mid. Editing notes.chart."
         document = loaded.saved
         saved = loaded.saved
         recovery = loaded.draft
@@ -335,6 +375,17 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         message = "Song imported"
     }
 
+    fun importPackage(uri: android.net.Uri, sng: Boolean) = io {
+        withContext(Dispatchers.IO) { if (sng) library.importSng(uri) else library.importZip(uri) }
+        libraryVersion++
+        message = "Song imported"
+    }
+
+    fun exportPackage(dir: File, uri: android.net.Uri, sng: Boolean) = io {
+        withContext(Dispatchers.IO) { if (sng) library.exportSng(dir, uri) else library.exportZip(dir, uri) }
+        message = "Song exported"
+    }
+
     fun exportSong(dir: File, uri: android.net.Uri) = io {
         withContext(Dispatchers.IO) { library.export(dir, uri) }
         message = "Song exported"
@@ -346,16 +397,27 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         libraryVersion++
     }
 
-    private fun files(doc: Document): Pair<ByteArray, String> {
+    private fun files(doc: Document, midi: Boolean = isMidi): Pair<ByteArray, String> {
         var chart = doc.chart.withMeta(doc.meta)
         var text = ini
+        if (chart.tracks.keys.any { it.endsWith("Drums") }) {
+            text = iniSet(text, "pro_drums", if (doc.drumMode == DrumMode.PRO) "True" else "False")
+            text = iniSet(text, "five_lane_drums", if (doc.drumMode == DrumMode.FIVE) "True" else "False")
+        }
         doc.meta.forEach { (key, value) -> text = iniSet(text, key.lowercase(), value) }
         if (doc.shiftMs != (chart.offsetSeconds * 1000).roundToInt()) chart = chart.withOffset(doc.shiftMs)
         if (doc.shiftMs != 0 || iniGet(text, "delay") != null) {
             text = iniSet(text, "delay", "${doc.shiftMs}")
         }
+        if (midi) {
+            val threshold = iniGet(text, "hopo_frequency")?.toIntOrNull() ?: (chart.resolution * 65 / 192)
+            return MidiCodec.write(chart, doc.drumMode, threshold) to text
+        }
+
         return chart.write().toByteArray() to text
     }
+
+    private val fileName get() = if (isMidi) MID_FILE else CHART_FILE
 
     fun save(then: () -> Unit = {}) {
         val dir = song ?: return
@@ -364,7 +426,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             val (chart, iniText) = files(doc)
             withContext(Dispatchers.IO) {
                 safety.backupOnce(dir)
-                dir.write(CHART_FILE, chart)
+                dir.write(fileName, chart)
                 dir.write(INI_FILE, iniText.toByteArray())
                 safety.clearDraft(dir)
             }
@@ -382,7 +444,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             if (dirty) {
                 val (chart, iniText) = files(document)
                 val draft = safety.draft(dir)
-                draft.write(CHART_FILE, chart)
+                draft.write(fileName, chart)
                 draft.write(INI_FILE, iniText.toByteArray())
             } else {
                 safety.clearDraft(dir)
@@ -398,8 +460,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun restoreOriginal() {
         val dir = song ?: return
-        runCatching { parse(safety.backup(dir)) }.getOrNull()?.let { (original, _) ->
-            edit { original }
+        runCatching { parse(safety.backup(dir)) }.getOrNull()?.let { parsed ->
+            edit { parsed.doc }
             message = "Original loaded. Save to keep it, or undo."
         } ?: run { message = "No backup yet. One is made on the first save." }
     }
@@ -429,7 +491,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun editTrack(change: (Track) -> Track) = edit { doc ->
-        val old = doc.chart.tracks[trackName] ?: Track()
+        val existing = doc.chart.tracks[trackName]
+        val sibling = if (isMidi && existing == null) {
+            DIFFICULTIES.firstNotNullOfOrNull { doc.chart.tracks[it + instrument] }
+        } else null
+        val old = existing ?: Track(star = sibling?.star.orEmpty(), solos = sibling?.solos.orEmpty())
         val new = change(old)
         if (new == old) doc
         else doc.copy(chart = doc.chart.copy(tracks = doc.chart.tracks + (trackName to new)))
@@ -460,7 +526,61 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         doc.copy(chart = chart, meta = meta)
     }
 
-    fun toggleNote(tick: Int, lane: Int) = editTrack { it.toggleNote(tick, lane) }
+    fun toggleNote(tick: Int, lane: Int) = editTrack { it.toggleNote(tick, lane, flagsFor(lane)) }
+
+    private fun flagsFor(lane: Int): Int {
+        if (!isDrums || lane !in 1..5) return 0
+        var flags = placeFlags and (ACCENT or GHOST)
+        if (flags == ACCENT or GHOST) flags = ACCENT
+        if (placeFlags and CYMBAL != 0 && drumMode == DrumMode.PRO && lane in 2..4) flags = flags or CYMBAL
+        return flags
+    }
+
+    fun toggleFlag(flag: Int) {
+        val range = selection ?: return
+        editTrack { it.toggleFlag(range, flag) }
+    }
+
+    fun setDrumMode(mode: DrumMode) {
+        val doc = document
+        if (mode == doc.drumMode) return
+        if (doc.drumMode == DrumMode.FIVE && doc.chart.tracks.any { (name, t) ->
+                name.endsWith("Drums") && t.notes.any { it.lane == 5 }
+            }
+        ) {
+            message = "Remove the green (lane 5) drum notes before leaving 5-lane."
+            return
+        }
+        edit { d ->
+            val tracks = d.chart.tracks.mapValues { (name, t) -> if (name.endsWith("Drums")) t.forMode(mode) else t }
+            d.copy(chart = d.chart.copy(tracks = tracks), drumMode = mode)
+        }
+        if (mode != DrumMode.PRO) placeFlags = placeFlags and CYMBAL.inv()
+    }
+
+    fun convertFormat() {
+        val dir = song ?: return
+        val toMidi = !isMidi
+        val doc = document
+        val converted = if (toMidi) doc else doc.copy(chart = doc.chart.copy(midi = null))
+        val old = fileName
+        val next = if (toMidi) MID_FILE else CHART_FILE
+        io {
+            val (bytes, iniText) = files(converted, toMidi)
+            withContext(Dispatchers.IO) {
+                safety.backupOnce(dir)
+                dir.write(next, bytes)
+                dir.write(INI_FILE, iniText.toByteArray())
+                dir.rename(old, "$old.bak")
+                safety.clearDraft(dir)
+            }
+            isMidi = toMidi
+            ini = iniText
+            document = converted
+            saved = converted
+            message = "Converted to $next. The old file is kept as $old.bak."
+        }
+    }
 
     fun removeNote(tick: Int, lane: Int) = editTrack { it.removeNote(tick, lane) }
 
@@ -484,6 +604,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun copy() {
         val range = selection ?: return
+        clipDrums = isDrums
         clipboard = track.extract(range) to (range.last - range.first + step)
         message = "Copied"
     }
@@ -495,8 +616,17 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun paste() {
         val (clip, length) = clipboard ?: return
+        val drums = clipDrums
+        if (drums != isDrums) {
+            message = "Drum parts and fretted parts can't be pasted into each other."
+            return
+        }
         val at = document.chart.snap(cursor, snap)
-        editTrack { it.paste(clip, at, length) }
+        val mode = drumMode
+        val fitted = if (!drums) clip else clip.copy(
+            notes = clip.notes.filter { mode == DrumMode.FIVE || it.lane != 5 }
+        ).forMode(mode)
+        editTrack { it.paste(fitted, at, length) }
     }
 
     fun delete() {
@@ -516,7 +646,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleStar() {
         val range = selection ?: return
-        editTrack { t ->
+        editSpans { t ->
             val hit = t.star.filter {
                 it.tick <= range.last && it.tick + maxOf(it.length, 1) > range.first
             }
@@ -525,9 +655,24 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun editSpans(change: (Track) -> Track) = edit { doc ->
+        val old = doc.chart.tracks[trackName] ?: Track()
+        val new = change(old)
+        if (new == old) return@edit doc
+        var tracks = doc.chart.tracks + (trackName to new)
+        if (isMidi) {
+            for (d in DIFFICULTIES) {
+                val key = d + instrument
+                val other = tracks[key]
+                if (key != trackName && other != null) tracks = tracks + (key to other.copy(star = new.star, solos = new.solos))
+            }
+        }
+        doc.copy(chart = doc.chart.copy(tracks = tracks))
+    }
+
     fun toggleSolo() {
         val range = selection ?: return
-        editTrack { t ->
+        editSpans { t ->
             val hit = t.solos.filter { it.tick <= range.last && it.tick + it.length >= range.first }
             if (hit.isNotEmpty()) t.copy(solos = t.solos - hit.toSet())
             else t.copy(solos = t.solos + Span(range.first, range.last - range.first))
