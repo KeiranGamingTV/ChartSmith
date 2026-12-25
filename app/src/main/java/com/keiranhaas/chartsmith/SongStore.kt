@@ -10,6 +10,7 @@ import java.io.IOException
 import java.security.MessageDigest
 
 const val CHART_FILE = "notes.chart"
+const val MID_FILE = "notes.mid"
 const val INI_FILE = "song.ini"
 val AUDIO_EXTENSIONS = setOf("ogg", "opus", "mp3", "wav", "flac", "m4a")
 private val STEM_NAMES = setOf(
@@ -28,6 +29,7 @@ interface SongDir {
     fun files(): List<String>
     fun read(file: String): ByteArray?
     fun write(file: String, bytes: ByteArray)
+    fun rename(file: String, to: String)
     fun audio(): List<AudioFile>
     fun addAudio(stem: String, extension: String, input: InputStream)
 }
@@ -47,6 +49,13 @@ class LocalDir(private val dir: File) : SongDir {
         val temp = File(dir, "$file.tmp")
         temp.writeBytes(bytes)
         if (!temp.renameTo(target)) throw IOException("Could not write $file")
+    }
+
+    override fun rename(file: String, to: String) {
+        val source = find(file) ?: return
+        val target = File(dir, to)
+        target.delete()
+        if (!source.renameTo(target)) throw IOException("Could not rename $file")
     }
 
     override fun audio() = dir.listFiles().orEmpty()
@@ -87,6 +96,12 @@ class TreeDir(private val context: Context, private val dir: DocumentFile) : Son
             ?: throw IOException("Could not create $file")
         context.contentResolver.openOutputStream(doc.uri, "wt")?.use { it.write(bytes) }
             ?: throw IOException("Could not write $file")
+    }
+
+    override fun rename(file: String, to: String) {
+        val source = find(file) ?: return
+        find(to)?.delete()
+        if (!source.renameTo(to)) throw IOException("Could not rename $file")
     }
 
     override fun audio() = dir.listFiles()
@@ -136,6 +151,8 @@ fun iniSet(text: String, key: String, value: String): String {
     return lines.joinToString("\r\n", postfix = "\r\n")
 }
 
+private const val MAX_IMPORT = 3L * 1024 * 1024 * 1024
+
 class Library(private val context: Context) {
     private val root = File(context.filesDir, "library")
 
@@ -154,7 +171,7 @@ class Library(private val context: Context) {
     fun import(uri: Uri) {
         val source = DocumentFile.fromTreeUri(context, uri) ?: throw IOException("Folder unavailable")
         val files = source.listFiles().filter { it.isFile }
-        if (files.none { it.name.equals(CHART_FILE, true) || it.name.equals("notes.mid", true) }) {
+        if (files.none { it.name.equals(CHART_FILE, true) || it.name.equals(MID_FILE, true) }) {
             throw IOException("That folder has no notes.chart or notes.mid")
         }
         val target = newFolder(source.name ?: "Imported song")
@@ -178,6 +195,106 @@ class Library(private val context: Context) {
         }
     }
 
+    private fun packFiles(song: File) = song.listFiles().orEmpty()
+        .filter { it.isFile && isPackable(it.name) }
+        .sortedBy { it.name }
+        .map { file -> PackFile(file.name, file.length()) { file.inputStream() } }
+
+    private fun requireSong(files: List<PackFile>) {
+        if (files.none { it.name.equals(CHART_FILE, true) || it.name.equals(MID_FILE, true) }) {
+            throw IOException("This song has no notes.chart or notes.mid")
+        }
+    }
+
+    fun exportZip(song: File, uri: Uri) {
+        val files = packFiles(song)
+        requireSong(files)
+        val out = context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Could not write the file")
+        out.use { Zips.write(it, safeName(song.name), files) }
+    }
+
+    fun exportSng(song: File, uri: Uri) {
+        val files = packFiles(song).filter { !it.name.equals(INI_FILE, true) }
+        requireSong(files)
+        val ini = File(song, INI_FILE).takeIf { it.exists() }?.readBytes()?.let(::decode).orEmpty()
+        val out = context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Could not write the file")
+        out.use { Sng.write(it, iniPairs(ini), files) }
+    }
+
+    fun importZip(uri: Uri) {
+        val temp = File(context.cacheDir, "import.zip")
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                temp.outputStream().use { input.copyTo(it) }
+            } ?: throw IOException("File unavailable")
+            java.util.zip.ZipFile(temp).use { zip ->
+                val entries = zip.entries().asSequence().filter { !it.isDirectory }.toList()
+                val root = songRoot(entries.map { it.name })
+                    ?: throw IOException("That zip has no notes.chart or notes.mid")
+                val chosen = entries.filter {
+                    val name = it.name.replace('\\', '/')
+                    name.startsWith(root) && !name.removePrefix(root).contains('/') &&
+                        isPackable(name.removePrefix(root))
+                }
+                val title = root.trimEnd('/').substringAfterLast('/')
+                    .ifEmpty { uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "Imported song" }
+                val target = newFolder(title)
+                try {
+                    var total = 0L
+                    for (entry in chosen) {
+                        val file = File(target, safeName(entry.name.replace('\\', '/').substringAfterLast('/')))
+                        zip.getInputStream(entry).use { input ->
+                            file.outputStream().use { output ->
+                                val buffer = ByteArray(65536)
+                                while (true) {
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    total += count
+                                    if (total > MAX_IMPORT) throw IOException("That zip is too large")
+                                    output.write(buffer, 0, count)
+                                }
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    target.deleteRecursively()
+                    throw e
+                }
+            }
+        } finally {
+            temp.delete()
+        }
+    }
+
+    fun importSng(uri: Uri) {
+        val input = context.contentResolver.openInputStream(uri) ?: throw IOException("File unavailable")
+        var target: File? = null
+        try {
+            input.buffered().use { stream ->
+                var meta = emptyList<Pair<String, String>>()
+                var total = 0L
+                Sng.read(stream, { meta = it }) { name, length, content ->
+                    total += length
+                    if (total > MAX_IMPORT) throw IOException("That .sng is too large")
+                    val dir = target ?: newFolder(
+                        meta.firstOrNull { it.first.equals("name", true) }?.second.orEmpty().ifBlank { "Imported song" }
+                    ).also { target = it }
+                    val clean = name.replace('\\', '/').substringAfterLast('/')
+                    if (isPackable(clean)) File(dir, safeName(clean)).outputStream().use { content.copyTo(it) }
+                }
+                val dir = target ?: throw IOException("That .sng has no files")
+                if (File(dir, CHART_FILE).exists() || File(dir, MID_FILE).exists()) {
+                    File(dir, INI_FILE).writeText(iniFromPairs(meta))
+                } else {
+                    throw IOException("That .sng has no notes.chart or notes.mid")
+                }
+            }
+        } catch (e: Exception) {
+            target?.deleteRecursively()
+            throw e
+        }
+    }
+
     private fun safeName(name: String) =
         name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().trim('.').ifEmpty { "Song" }
 }
@@ -195,7 +312,7 @@ class Safety(context: Context) {
 
     fun backupOnce(song: SongDir) {
         val target = backup(song)
-        for (file in listOf(CHART_FILE, INI_FILE)) {
+        for (file in listOf(CHART_FILE, MID_FILE, INI_FILE)) {
             if (target.read(file) == null) song.read(file)?.let { target.write(file, it) }
         }
     }
