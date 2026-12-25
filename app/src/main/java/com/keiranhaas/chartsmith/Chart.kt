@@ -3,6 +3,12 @@ package com.keiranhaas.chartsmith
 import kotlin.math.roundToInt
 
 const val OPEN = 7
+const val KICK2 = 6
+const val CYMBAL = 1
+const val ACCENT = 2
+const val GHOST = 4
+
+enum class DrumMode { FOUR, PRO, FIVE }
 
 val DIFFICULTIES = listOf("Easy", "Medium", "Hard", "Expert")
 val INSTRUMENTS = linkedMapOf(
@@ -10,12 +16,13 @@ val INSTRUMENTS = linkedMapOf(
     "DoubleBass" to "Bass",
     "DoubleRhythm" to "Rhythm",
     "DoubleGuitar" to "Co-op",
-    "Keyboard" to "Keys"
+    "Keyboard" to "Keys",
+    "Drums" to "Drums"
 )
 private val EDITABLE = DIFFICULTIES.flatMap { d -> INSTRUMENTS.keys.map { d + it } }.toSet()
 
 data class Entry(val key: String, val value: String)
-data class Note(val tick: Int, val lane: Int, val length: Int = 0)
+data class Note(val tick: Int, val lane: Int, val length: Int = 0, val flags: Int = 0)
 data class Span(val tick: Int, val length: Int)
 data class Beat(val tick: Int, val measure: Int?)
 
@@ -36,11 +43,36 @@ data class Track(
         )
     }
 
-    fun toggleNote(tick: Int, lane: Int): Track {
+    fun toggleNote(tick: Int, lane: Int, flags: Int = 0): Track {
         if (notes.any { it.tick == tick && it.lane == lane }) return removeNote(tick, lane)
         val kept = notes.filterNot { it.tick == tick && (lane == OPEN || it.lane == OPEN) }
-        return copy(notes = kept + Note(tick, lane)).cleaned()
+        return copy(notes = kept + Note(tick, lane, 0, flags)).cleaned()
     }
+
+    fun toggleFlag(range: IntRange, flag: Int): Track {
+        val lanes = if (flag == CYMBAL) 2..4 else 1..5
+        val hit = notes.filter { it.tick in range && it.lane in lanes }
+        if (hit.isEmpty()) return this
+        val remove = hit.all { it.flags and flag != 0 }
+        val clear = if (flag == ACCENT) GHOST else if (flag == GHOST) ACCENT else 0
+        val changed = hit.toSet()
+        return copy(
+            notes = notes.map {
+                if (it !in changed) it
+                else if (remove) it.copy(flags = it.flags and flag.inv())
+                else it.copy(flags = (it.flags and clear.inv()) or flag)
+            }
+        )
+    }
+
+    fun forMode(mode: DrumMode) = copy(
+        notes = notes.map {
+            it.copy(
+                length = if (mode == DrumMode.FIVE) it.length else 0,
+                flags = if (mode == DrumMode.PRO) it.flags else it.flags and CYMBAL.inv()
+            )
+        }
+    )
 
     fun removeNote(tick: Int, lane: Int) =
         copy(notes = notes.filterNot { it.tick == tick && it.lane == lane }).cleaned()
@@ -95,11 +127,24 @@ data class Track(
         return result
     }
 
-    fun toEntries(): List<Entry> {
+    fun toEntries(drums: Boolean = false): List<Entry> {
         val rows = ArrayList<Pair<Int, String>>()
-        notes.forEach { rows += it.tick to "N ${it.lane} ${it.length}" }
-        forced.forEach { rows += it to "N 5 0" }
-        taps.forEach { rows += it to "N 6 0" }
+        if (drums) {
+            for (n in notes) {
+                if (n.lane == KICK2) {
+                    rows += n.tick to "N 32 0"
+                    continue
+                }
+                rows += n.tick to "N ${n.lane} ${n.length}"
+                if (n.lane in 1..5 && n.flags and ACCENT != 0) rows += n.tick to "N ${33 + n.lane} 0"
+                if (n.lane in 1..5 && n.flags and GHOST != 0) rows += n.tick to "N ${39 + n.lane} 0"
+                if (n.lane in 2..4 && n.flags and CYMBAL != 0) rows += n.tick to "N ${64 + n.lane} 0"
+            }
+        } else {
+            notes.forEach { rows += it.tick to "N ${it.lane} ${it.length}" }
+            forced.forEach { rows += it to "N 5 0" }
+            taps.forEach { rows += it to "N 6 0" }
+        }
         star.forEach { rows += it.tick to "S 2 ${it.length}" }
         solos.forEach {
             rows += it.tick to "E solo"
@@ -110,6 +155,45 @@ data class Track(
     }
 
     companion object {
+        fun parseDrums(entries: List<Entry>): Track {
+            val notes = LinkedHashMap<Pair<Int, Int>, Note>()
+            val marks = ArrayList<Triple<Int, Int, Int>>()
+            val star = ArrayList<Span>()
+            val solos = ArrayList<Span>()
+            val other = ArrayList<Entry>()
+            var soloStart: Int? = null
+            for (entry in entries.sortedBy { it.key.toIntOrNull() ?: 0 }) {
+                val tick = entry.key.toIntOrNull()
+                val parts = entry.value.split(Regex("\\s+"))
+                val number = parts.getOrNull(1)?.toIntOrNull()
+                val length = parts.getOrNull(2)?.toIntOrNull() ?: 0
+                val note = parts[0] == "N" && number != null
+                when {
+                    tick == null -> other += entry
+                    note && number in 0..5 -> notes[tick to number!!] = Note(tick, number, length)
+                    note && number == 32 -> notes[tick to KICK2] = Note(tick, KICK2, 0)
+                    note && number in 34..38 -> marks += Triple(tick, number!! - 33, ACCENT)
+                    note && number in 40..44 -> marks += Triple(tick, number!! - 39, GHOST)
+                    note && number in 66..68 -> marks += Triple(tick, number!! - 64, CYMBAL)
+                    parts[0] == "S" && number == 2 -> star += Span(tick, length)
+                    entry.value == "E solo" && soloStart == null -> soloStart = tick
+                    entry.value == "E soloend" && soloStart != null -> {
+                        solos += Span(soloStart!!, tick - soloStart!!)
+                        soloStart = null
+                    }
+                    else -> other += entry
+                }
+            }
+            for ((tick, lane, flag) in marks) {
+                val key = tick to lane
+                val existing = notes[key]
+                if (existing != null) notes[key] = existing.copy(flags = existing.flags or flag)
+                else other += Entry("$tick", "N ${if (flag == ACCENT) 33 + lane else if (flag == GHOST) 39 + lane else 64 + lane} 0")
+            }
+            soloStart?.let { other += Entry(it.toString(), "E solo") }
+            return Track(notes.values.toList(), emptySet(), emptySet(), star, solos, other).cleaned()
+        }
+
         fun parse(entries: List<Entry>): Track {
             val notes = LinkedHashMap<Pair<Int, Int>, Note>()
             val forced = HashSet<Int>()
@@ -144,9 +228,19 @@ data class Track(
     }
 }
 
+fun detectDrumMode(chart: Chart): DrumMode {
+    val notes = chart.tracks.filterKeys { it.endsWith("Drums") }.values.flatMap { it.notes }
+    return when {
+        notes.any { it.flags and CYMBAL != 0 } -> DrumMode.PRO
+        notes.any { it.lane == 5 || it.length > 0 } -> DrumMode.FIVE
+        else -> DrumMode.FOUR
+    }
+}
+
 data class Chart(
     val sections: Map<String, List<Entry>>,
-    val tracks: Map<String, Track> = emptyMap()
+    val tracks: Map<String, Track> = emptyMap(),
+    val midi: MidiExtra? = null
 ) {
     private fun song(key: String) =
         sections["Song"]?.firstOrNull { it.key.equals(key, true) }?.value?.trim('"')
@@ -310,7 +404,7 @@ data class Chart(
         val names = sections.keys + tracks.keys.filter { it !in sections }
         return buildString {
             for (name in names) {
-                val entries = tracks[name]?.toEntries() ?: sections[name].orEmpty()
+                val entries = tracks[name]?.toEntries(name.endsWith("Drums")) ?: sections[name].orEmpty()
                 append("[").append(name).append("]\r\n{\r\n")
                 entries.forEach {
                     append("  ").append(it.key)
@@ -339,7 +433,8 @@ data class Chart(
                 }
             }
             require("Song" in sections) { "This is not a valid .chart file." }
-            val tracks = sections.filterKeys { it in EDITABLE }.mapValues { Track.parse(it.value) }
+            val tracks = sections.filterKeys { it in EDITABLE }
+                .mapValues { if (it.key.endsWith("Drums")) Track.parseDrums(it.value) else Track.parse(it.value) }
             return Chart(sections, tracks)
         }
 
