@@ -61,6 +61,7 @@ fun ChartGrid(vm: EditorViewModel, modifier: Modifier) {
             .scrollable(scroll, Orientation.Vertical)
             .pointerInput(Unit) {
                 fun handle(position: Offset, long: Boolean) {
+                    if (vm.reduce != null) return
                     val ruler = 48.dp.toPx()
                     val drums = vm.isDrums
                     val cols = if (drums && vm.drumMode != DrumMode.FIVE) 5 else 6
@@ -102,7 +103,7 @@ fun ChartGrid(vm: EditorViewModel, modifier: Modifier) {
             }
     ) {
         val chart = vm.document.chart
-        val track = vm.track
+        val track = vm.shownTrack
         val ruler = 48.dp.toPx()
         val drums = vm.isDrums
         val mode = vm.drumMode
@@ -247,6 +248,20 @@ fun ChartGrid(vm: EditorViewModel, modifier: Modifier) {
             else if (note.tick in hopos) drawCircle(Color.White, noteHeight / 2.6f, dot)
             if (track.star.any { note.tick >= it.tick && note.tick < it.tick + maxOf(it.length, 1) }) {
                 drawRoundRect(Color.Cyan, top, Size(noteWidth, height), corner, style = Stroke(2.dp.toPx()))
+            }
+        }
+
+        vm.reduce?.let { session ->
+            for (note in session.result.removed[session.shown].orEmpty()) {
+                if (note.tick > to || note.tick < from) continue
+                val wideNote = if (drums) note.lane == 0 || note.lane == KICK2 else note.lane == OPEN
+                val noteX = left(note.lane)
+                val outlineLeft = if (wideNote) ruler + width else noteX + 3.dp.toPx()
+                val outlineWidth = if (wideNote) width * (cols - 1) else width - 6.dp.toPx()
+                drawRoundRect(
+                    Color(0xFFFF5252), Offset(outlineLeft, y(note.tick) - noteHeight / 2),
+                    Size(outlineWidth, noteHeight), CornerRadius(noteHeight / 2), style = Stroke(1.5.dp.toPx())
+                )
             }
         }
 
