@@ -1,6 +1,8 @@
 package com.keiranhaas.chartsmith
 
 import android.content.Context
+import android.media.MediaExtractor
+import java.io.InputStream
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
@@ -9,6 +11,16 @@ import java.security.MessageDigest
 
 const val CHART_FILE = "notes.chart"
 const val INI_FILE = "song.ini"
+val AUDIO_EXTENSIONS = setOf("ogg", "opus", "mp3", "wav", "flac", "m4a")
+private val STEM_NAMES = setOf(
+    "song", "guitar", "bass", "rhythm", "keys", "drums", "drums_1", "drums_2", "drums_3",
+    "drums_4", "vocals", "vocals_1", "vocals_2", "crowd"
+)
+
+fun isStem(file: String) = file.substringAfterLast('.', "").lowercase() in AUDIO_EXTENSIONS &&
+    file.substringBeforeLast('.').lowercase() in STEM_NAMES
+
+class AudioFile(val name: String, val stamp: String, val open: (MediaExtractor) -> Unit)
 
 interface SongDir {
     val name: String
@@ -16,6 +28,8 @@ interface SongDir {
     fun files(): List<String>
     fun read(file: String): ByteArray?
     fun write(file: String, bytes: ByteArray)
+    fun audio(): List<AudioFile>
+    fun addAudio(stem: String, extension: String, input: InputStream)
 }
 
 class LocalDir(private val dir: File) : SongDir {
@@ -33,6 +47,25 @@ class LocalDir(private val dir: File) : SongDir {
         val temp = File(dir, "$file.tmp")
         temp.writeBytes(bytes)
         if (!temp.renameTo(target)) throw IOException("Could not write $file")
+    }
+
+    override fun audio() = dir.listFiles().orEmpty()
+        .filter { it.isFile && isStem(it.name) }
+        .sortedBy { it.name }
+        .map { file ->
+            AudioFile(file.name, "${file.absolutePath}:${file.length()}:${file.lastModified()}") {
+                it.setDataSource(file.absolutePath)
+            }
+        }
+
+    override fun addAudio(stem: String, extension: String, input: InputStream) {
+        dir.mkdirs()
+        val temp = File(dir, "$stem.$extension.tmp")
+        temp.outputStream().use { input.copyTo(it) }
+        dir.listFiles().orEmpty()
+            .filter { isStem(it.name) && it.nameWithoutExtension.equals(stem, true) }
+            .forEach { it.renameTo(File(dir, "${it.name}.${System.currentTimeMillis()}.old")) }
+        if (!temp.renameTo(File(dir, "$stem.$extension"))) throw IOException("Could not add the audio")
     }
 }
 
@@ -54,6 +87,26 @@ class TreeDir(private val context: Context, private val dir: DocumentFile) : Son
             ?: throw IOException("Could not create $file")
         context.contentResolver.openOutputStream(doc.uri, "wt")?.use { it.write(bytes) }
             ?: throw IOException("Could not write $file")
+    }
+
+    override fun audio() = dir.listFiles()
+        .filter { it.isFile && isStem(it.name.orEmpty()) }
+        .sortedBy { it.name }
+        .map { file ->
+            AudioFile(file.name.orEmpty(), "${file.uri}:${file.length()}:${file.lastModified()}") {
+                it.setDataSource(context, file.uri, null)
+            }
+        }
+
+    override fun addAudio(stem: String, extension: String, input: InputStream) {
+        val temp = dir.createFile("application/octet-stream", "$stem.$extension.tmp")
+            ?: throw IOException("Could not add the audio")
+        context.contentResolver.openOutputStream(temp.uri)?.use { input.copyTo(it) }
+            ?: throw IOException("Could not add the audio")
+        dir.listFiles()
+            .filter { isStem(it.name.orEmpty()) && it.name!!.substringBeforeLast('.').equals(stem, true) }
+            .forEach { it.renameTo("${it.name}.${System.currentTimeMillis()}.old") }
+        if (!temp.renameTo("$stem.$extension")) throw IOException("Could not add the audio")
     }
 }
 
