@@ -74,6 +74,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     private var ini = ""
 
+    var preview by mutableStateOf(false)
+    var highwaySpeed by mutableFloatStateOf(1f)
+    var toolDialog by mutableStateOf<String?>(null)
+    var reduce by mutableStateOf<ReduceSession?>(null)
+        private set
+    var issues by mutableStateOf<List<Issue>?>(null)
+        private set
     var isMidi by mutableStateOf(false)
         private set
     var placeFlags by mutableIntStateOf(0)
@@ -275,6 +282,64 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     val trackName get() = difficulty + instrument
     val track get() = document.chart.tracks[trackName] ?: Track()
+    val shownTrack get() = reduce?.let { it.result.tracks[it.shown] } ?: track
+    val reduceSources get() = DIFFICULTIES.filter { it != "Easy" && hasNotes(it) }
+
+    fun hasNotes(level: String) = document.chart.tracks[level + instrument]?.notes?.isNotEmpty() == true
+
+    fun startReduce(source: String, targets: List<String>) {
+        if (targets.isEmpty()) return
+        val result = Reducer.run(document.chart, instrument, source, targets, drumMode)
+        val first = result.tracks.keys.firstOrNull()
+        if (first == null) {
+            message = "Nothing to reduce"
+            return
+        }
+        pause()
+        clearSelection()
+        preview = false
+        reduce = ReduceSession(instrument, source, targets, result, first)
+    }
+
+    fun showReduce(level: String) {
+        reduce = reduce?.copy(shown = level)
+    }
+
+    fun cancelReduce() {
+        reduce = null
+    }
+
+    fun applyReduce() {
+        val session = reduce ?: return
+        val result = Reducer.run(document.chart, session.instrument, session.source, session.targets, drumMode)
+        edit { doc ->
+            var tracks = doc.chart.tracks
+            result.tracks.forEach { (level, track) -> tracks = tracks + ((level + session.instrument) to track) }
+            doc.copy(chart = doc.chart.copy(tracks = tracks))
+        }
+        reduce = null
+        message = "Created ${result.tracks.keys.joinToString()}. Undo reverts it."
+    }
+
+    fun runCheck() {
+        val audio = stems.maxOfOrNull { it.frames }?.let { it.toDouble() / RATE - document.shiftMs / 1000.0 }
+        issues = Checker.run(document.chart, document.drumMode, hopoThreshold, audio)
+        toolDialog = "check"
+    }
+
+    fun jumpTo(issue: Issue) {
+        pause()
+        issue.track?.let { name ->
+            val level = DIFFICULTIES.firstOrNull { name.startsWith(it) }
+            if (level != null) {
+                difficulty = level
+                instrument = name.removePrefix(level)
+            }
+        }
+        clearSelection()
+        cursor = issue.tick.toFloat().coerceAtLeast(minCursor)
+        toolDialog = null
+    }
     private val step get() = (document.chart.resolution * 4 / snap).coerceAtLeast(1)
 
     val hopoThreshold: Int
