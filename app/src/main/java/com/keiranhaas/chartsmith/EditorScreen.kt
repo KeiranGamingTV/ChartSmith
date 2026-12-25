@@ -39,6 +39,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.delay
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.platform.LocalView
 
 @Composable
 fun EditorScreen(vm: EditorViewModel) {
@@ -49,7 +52,28 @@ fun EditorScreen(vm: EditorViewModel) {
         delay(1500)
         vm.autosave()
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { vm.autosave() }
+        LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        vm.pause()
+        vm.autosave()
+    }
+
+    LaunchedEffect(
+        vm.document, vm.trackName, vm.metronome, vm.noteClicks,
+        vm.muted, vm.soloed, vm.stems, vm.loop
+    ) {
+        vm.updateAudio()
+    }
+    LaunchedEffect(vm.playing) {
+        while (vm.playing) {
+            withFrameNanos { }
+            vm.follow()
+        }
+    }
+    val view = LocalView.current
+    DisposableEffect(vm.playing) {
+        view.keepScreenOn = vm.playing
+        onDispose { view.keepScreenOn = false }
+    }
 
     fun back() {
         if (vm.dirty) leaving = true else vm.close()
@@ -80,6 +104,7 @@ fun EditorScreen(vm: EditorViewModel) {
                 Row(Modifier.weight(1f)) {
                     Column(Modifier.width(240.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
                         Controls(vm)
+                        Transport(vm)
                     }
                     Column(Modifier.weight(1f)) {
                         ChartGrid(vm, Modifier.weight(1f).fillMaxWidth())
@@ -90,6 +115,7 @@ fun EditorScreen(vm: EditorViewModel) {
                 Controls(vm)
                 ChartGrid(vm, Modifier.weight(1f).fillMaxWidth())
                 Position(vm)
+                Transport(vm)
             }
         }
     }
@@ -130,20 +156,20 @@ fun EditorScreen(vm: EditorViewModel) {
 }
 
 @Composable
-private fun Tool(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+fun Tool(label: String, enabled: Boolean = true, onClick: () -> Unit) {
     TextButton(onClick, enabled = enabled, contentPadding = PaddingValues(horizontal = 8.dp)) {
         Text(label)
     }
 }
 
 @Composable
-private fun Toggle(label: String, on: Boolean, onClick: () -> Unit) {
+fun Toggle(label: String, on: Boolean, onClick: () -> Unit) {
     if (on) FilledTonalButton(onClick, contentPadding = PaddingValues(horizontal = 10.dp)) { Text(label) }
     else Tool(label, true, onClick)
 }
 
 @Composable
-private fun <T> Picker(value: T, options: List<T>, label: (T) -> String, onPick: (T) -> Unit) {
+fun <T> Picker(value: T, options: List<T>, label: (T) -> String, onPick: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
     androidx.compose.foundation.layout.Box {
         Tool("${label(value)} ▾") { open = true }
@@ -171,11 +197,20 @@ private fun Controls(vm: EditorViewModel) {
             vm.clearSelection()
         }
         Picker(vm.snap, SNAPS, { "1/$it" }) { vm.snap = it }
-        Toggle("Place", !vm.selectMode) {
+        Toggle("Place", !vm.selectMode && !vm.syncMode) {
+            vm.selectMode = false
+            vm.syncMode = false
+            vm.clearSelection()
+        }
+        Toggle("Select", vm.selectMode) {
+            vm.selectMode = true
+            vm.syncMode = false
+        }
+        Toggle("Sync", vm.syncMode) {
+            vm.syncMode = true
             vm.selectMode = false
             vm.clearSelection()
         }
-        Toggle("Select", vm.selectMode) { vm.selectMode = true }
         Tool("Zoom −", vm.zoom > 32f) { vm.zoom /= 1.33f }
         Tool("Zoom +", vm.zoom < 400f) { vm.zoom *= 1.33f }
         Tool("Paste", vm.canPaste) { vm.paste() }
@@ -194,13 +229,14 @@ private fun Controls(vm: EditorViewModel) {
 
 @Composable
 private fun Position(vm: EditorViewModel) {
-    val chart = vm.document.chart
-    val last = vm.track.notes.lastOrNull()?.tick ?: 0
-    val end = maxOf(last + chart.resolution * 32f, vm.cursor)
+    val end = maxOf(vm.endTick.toFloat(), vm.cursor)
     Slider(
         value = vm.cursor,
-        onValueChange = { vm.cursor = it },
-        valueRange = 0f..end,
+        onValueChange = {
+            vm.pause()
+            vm.cursor = it
+        },
+        valueRange = vm.minCursor..end,
         modifier = Modifier.padding(horizontal = 16.dp).height(32.dp)
     )
 }
