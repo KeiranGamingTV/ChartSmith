@@ -40,8 +40,9 @@ fun ChartGrid(vm: EditorViewModel, modifier: Modifier) {
     fun pxPerTick() = vm.zoom * density / vm.document.chart.resolution
 
     val scroll = rememberScrollableState { delta ->
+        vm.pause()
         val old = vm.cursor
-        vm.cursor = (old + delta / pxPerTick()).coerceAtLeast(0f)
+        vm.cursor = (old + delta / pxPerTick()).coerceAtLeast(vm.minCursor)
         (vm.cursor - old) * pxPerTick()
     }
 
@@ -56,6 +57,10 @@ fun ChartGrid(vm: EditorViewModel, modifier: Modifier) {
                     val strike = size.height * STRIKE
                     val raw = vm.cursor + (strike - position.y) / pxPerTick()
                     val tick = vm.document.chart.snap(raw, vm.snap)
+                    if (vm.syncMode) {
+                        vm.syncBeat(raw)
+                        return
+                    }
                     if (vm.selectMode) {
                         vm.select(tick)
                         return
@@ -110,6 +115,28 @@ fun ChartGrid(vm: EditorViewModel, modifier: Modifier) {
             band(it.tick, it.tick + maxOf(it.length, 1), ruler - 8.dp.toPx(), 6.dp.toPx(), Color.Cyan)
         }
 
+        val audible = vm.audibleStems
+        if (audible.isNotEmpty()) {
+            val row = 2.dp.toPx()
+            val center = ruler + width * 3.5f
+            val half = width * 2.5f
+            fun peakAt(position: Float) =
+                (vm.audioSeconds((vm.cursor + (strike - position) / scale).toDouble()) * PEAKS_PER_SECOND).toInt()
+            var top = 0f
+            while (top < size.height) {
+                var peak = 0f
+                for (index in peakAt(top + row)..peakAt(top)) {
+                    for (stem in audible) {
+                        if (index >= 0 && index < stem.peaks.size) peak = maxOf(peak, stem.peaks[index])
+                    }
+                }
+                if (peak > 0f) {
+                    drawRect(Color(0x554FC3F7), Offset(center - half * peak, top), Size(half * 2 * peak, row))
+                }
+                top += row
+            }
+        }
+
         for (column in 0..6) {
             val x = ruler + column * width
             drawLine(Color(0xFF2A2F36), Offset(x, 0f), Offset(x, size.height), 1f)
@@ -135,6 +162,17 @@ fun ChartGrid(vm: EditorViewModel, modifier: Modifier) {
         }
         chart.labels().filter { it.first in from..to }.forEach {
             text(it.second, ruler + 4.dp.toPx(), y(it.first) - 16.dp.toPx())
+        }
+        val right = size.width - 52.dp.toPx()
+        chart.tempos.filter { it.first in from..to }.forEach {
+            val value = "%.1f".format(it.second)
+            text(value, right, y(it.first) - 16.dp.toPx())
+        }
+        chart.signatureLabels().filter { it.first in from..to }.forEach {
+            text(it.second, right, y(it.first) + 2.dp.toPx())
+        }
+        vm.loop?.let {
+            band(it.first, it.last, size.width - 6.dp.toPx(), 6.dp.toPx(), Color(0xFF7CFF8A))
         }
         listOf("Open", "G", "R", "Y", "B", "O").forEachIndexed { i, name ->
             text(name, ruler + i * width + 4.dp.toPx(), size.height - 18.dp.toPx())
