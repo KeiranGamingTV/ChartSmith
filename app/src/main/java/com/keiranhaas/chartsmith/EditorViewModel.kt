@@ -446,6 +446,29 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         message = "Song imported"
     }
 
+    fun importMidi(uris: List<android.net.Uri>) = io {
+        if (uris.isEmpty()) return@io
+        var done = 0
+        var failure: String? = null
+        withContext(Dispatchers.IO) {
+            for (uri in uris) {
+                try {
+                    library.importMidi(uri)
+                    done++
+                } catch (e: Exception) {
+                    if (failure == null) failure = e.message ?: "Could not import a file"
+                }
+            }
+        }
+        libraryVersion++
+        val problem = failure
+        message = when {
+            problem == null -> if (done == 1) "Song imported" else "$done songs imported"
+            done == 0 -> problem
+            else -> "Imported $done of ${uris.size}. $problem"
+        }
+    }
+
     fun exportPackage(dir: File, uri: android.net.Uri, sng: Boolean) = io {
         withContext(Dispatchers.IO) { if (sng) library.exportSng(dir, uri) else library.exportZip(dir, uri) }
         message = "Song exported"

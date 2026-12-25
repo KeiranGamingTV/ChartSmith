@@ -43,6 +43,7 @@ import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
 
 @Composable
 fun LibraryScreen(vm: EditorViewModel) {
@@ -81,6 +82,9 @@ fun LibraryScreen(vm: EditorViewModel) {
     val pickSng = rememberLauncherForActivityResult(OpenDocument()) { uri ->
         if (uri != null) vm.importPackage(uri, true)
     }
+    val pickMid = rememberLauncherForActivityResult(OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) vm.importMidi(uris)
+    }
     val saveZip = rememberLauncherForActivityResult(CreateDocument("application/zip")) { uri ->
         val path = exportPath
         if (uri != null && path != null) vm.exportPackage(File(path), uri, false)
@@ -114,6 +118,10 @@ fun LibraryScreen(vm: EditorViewModel) {
                     DropdownMenuItem({ Text(".sng file") }, {
                         importing = false
                         pickSng.launch(arrayOf("*/*"))
+                    })
+                    DropdownMenuItem({ Text(".mid file(s)") }, {
+                        importing = false
+                        pickMid.launch(arrayOf("*/*"))
                     })
                 }
             }

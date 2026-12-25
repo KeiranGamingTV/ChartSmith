@@ -8,6 +8,7 @@ import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import android.provider.OpenableColumns
 
 const val CHART_FILE = "notes.chart"
 const val MID_FILE = "notes.mid"
@@ -291,6 +292,33 @@ class Library(private val context: Context) {
             }
         } catch (e: Exception) {
             target?.deleteRecursively()
+            throw e
+        }
+    }
+
+    fun importMidi(uri: Uri) {
+        val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(65536)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (out.size() + count > MidiImport.MAX_BYTES) throw IOException("That file is too large to be a MIDI chart")
+                out.write(buffer, 0, count)
+            }
+            out.toByteArray()
+        } ?: throw IOException("File unavailable")
+        MidiImport.check(bytes)
+        val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        val title = MidiImport.title(name ?: uri.lastPathSegment?.substringAfterLast('/'))
+        val folder = newFolder(title)
+        try {
+            val dir = LocalDir(folder)
+            dir.write(MID_FILE, bytes)
+            dir.write(INI_FILE, iniSet("", "name", title).toByteArray())
+        } catch (e: Exception) {
+            folder.deleteRecursively()
             throw e
         }
     }
