@@ -13,11 +13,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlin.math.roundToInt
 
 val META_KEYS = listOf("Name", "Artist", "Album", "Charter", "Genre", "Year")
 val SNAPS = listOf(4, 8, 12, 16, 24, 32, 48, 64)
 
-data class Document(val chart: Chart, val meta: Map<String, String>)
+data class Document(val chart: Chart, val meta: Map<String, String>, val shiftMs: Int = 0)
 
 private data class Loaded(val saved: Document, val ini: String, val draft: Document?)
 
@@ -61,6 +66,198 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     private var ini = ""
 
+    private val engine = AudioEngine()
+    private val loader = AudioLoader(app)
+    private var audioJob: Job? = null
+    var stems by mutableStateOf<List<Stem>>(emptyList())
+        private set
+    var loading by mutableStateOf<String?>(null)
+        private set
+    var muted by mutableStateOf(emptySet<String>())
+        private set
+    var soloed by mutableStateOf(emptySet<String>())
+        private set
+    var playing by mutableStateOf(false)
+        private set
+    var speed by mutableFloatStateOf(1f)
+        private set
+    var loop by mutableStateOf<IntRange?>(null)
+        private set
+    var metronome by mutableStateOf(false)
+    var noteClicks by mutableStateOf(false)
+    var syncMode by mutableStateOf(false)
+    private var endFrame = 0L
+
+    val audibleStems
+        get() = stems.filter { if (soloed.isEmpty()) it.name !in muted else it.name in soloed }
+
+    fun audioSeconds(tick: Double) = document.chart.seconds(tick) + document.shiftMs / 1000.0
+
+    private fun frameOf(tick: Int) = (audioSeconds(tick.toDouble()) * RATE).toLong()
+
+    val minCursor: Float
+        get() = minOf(0.0, document.chart.tickAt(-document.shiftMs / 1000.0)).toFloat()
+
+    val endTick: Int
+        get() {
+            val chart = document.chart
+            val lastNote = chart.tracks.values.maxOfOrNull { it.notes.lastOrNull()?.tick ?: 0 } ?: 0
+            val longest = (stems.maxOfOrNull { it.frames } ?: 0).toDouble() / RATE
+            val audioEnd = chart.tickAt(longest - document.shiftMs / 1000.0).toInt()
+            return maxOf(lastNote + chart.resolution * 32, audioEnd)
+        }
+
+    fun updateAudio() {
+        val chart = document.chart
+        val end = endTick
+        val list = ArrayList<Pair<Long, Int>>()
+        if (metronome) {
+            chart.beats(0, end).forEach { list += frameOf(it.tick) to if (it.measure != null) 0 else 1 }
+        }
+        if (noteClicks) {
+            track.notes.map { it.tick }.distinct().forEach { list += frameOf(it) to 2 }
+        }
+        list.sortBy { it.first }
+        engine.clicks = Clicks(
+            LongArray(list.size) { list[it].first },
+            IntArray(list.size) { list[it].second }
+        )
+        engine.stems = audibleStems
+        engine.loop = loop?.let { frameOf(it.first) until maxOf(frameOf(it.last), frameOf(it.first) + RATE / 10) }
+        endFrame = frameOf(end)
+    }
+
+    fun play() {
+        if (loading != null) return
+        updateAudio()
+        val range = engine.loop
+        var from = frameOf(cursor.roundToInt())
+        if (range != null && from !in range) from = range.first
+        runCatching { engine.play(from, speed) }
+            .onSuccess { playing = true }
+            .onFailure { message = "Playback failed: ${it.message}" }
+    }
+
+    fun pause() {
+        if (!playing) return
+        engine.stop()
+        playing = false
+    }
+
+    fun follow() {
+        if (!playing) return
+        val frame = engine.position()
+        val tick = document.chart.tickAt(frame.toDouble() / RATE - document.shiftMs / 1000.0)
+        cursor = tick.toFloat().coerceAtLeast(minCursor)
+        if (engine.loop == null && frame >= endFrame) pause()
+    }
+
+    fun changeSpeed(value: Float) {
+        val resume = playing
+        pause()
+        speed = value
+        if (resume) play()
+    }
+
+    fun toggleLoop() {
+        val range = selection
+        when {
+            loop != null -> loop = null
+            range != null -> loop = range.first..(range.last + step)
+            else -> message = "Select a range first"
+        }
+    }
+
+    fun muteStem(name: String) {
+        muted = if (name in muted) muted - name else muted + name
+    }
+
+    fun soloStem(name: String) {
+        soloed = if (name in soloed) soloed - name else soloed + name
+    }
+
+    private fun loadAudio(dir: SongDir) {
+        audioJob?.cancel()
+        stems = emptyList()
+        loading = "Loading audio…"
+        audioJob = viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                val files = runCatching { dir.audio() }.getOrDefault(emptyList())
+                runCatching { loader.keepOnly(files) }
+                files.mapNotNull { file ->
+                    if (!isActive) return@mapNotNull null
+                    loading = "Decoding ${file.name}…"
+                    runCatching { loader.load(file) { !isActive } }
+                        .onFailure { if (isActive) message = "Could not load ${file.name}" }
+                        .getOrNull()
+                }
+            }
+            stems = loaded
+            loading = null
+        }
+    }
+
+    private fun resetAudio() {
+        pause()
+        audioJob?.cancel()
+        stems = emptyList()
+        loading = null
+        muted = emptySet()
+        soloed = emptySet()
+        loop = null
+        speed = 1f
+        syncMode = false
+    }
+
+    fun addAudio(stem: String, uri: Uri) {
+        val dir = song ?: return
+        pause()
+        io {
+            val app = getApplication<Application>()
+            withContext(Dispatchers.IO) {
+                val extension = DocumentFile.fromSingleUri(app, uri)?.name
+                    ?.substringAfterLast('.', "")?.lowercase()
+                require(extension != null && extension in AUDIO_EXTENSIONS) {
+                    "Use an ogg, opus, mp3, wav, flac or m4a file"
+                }
+                app.contentResolver.openInputStream(uri)?.use { dir.addAudio(stem, extension, it) }
+                    ?: error("Could not open that file")
+            }
+            loadAudio(dir)
+        }
+    }
+
+    fun setTempo(tick: Int, bpm: Double) = edit {
+        if (bpm in 20.0..999.0) it.copy(chart = it.chart.withTempo(tick, bpm)) else it
+    }
+
+    fun removeTempo(tick: Int) = edit { it.copy(chart = it.chart.withoutTempo(tick)) }
+
+    fun setSignature(tick: Int, count: Int, unit: Int) = edit {
+        if (count !in 1..64) it
+        else it.copy(chart = it.chart.withSignature(tick, count, Integer.numberOfTrailingZeros(unit)))
+    }
+
+    fun removeSignature(tick: Int) = edit { it.copy(chart = it.chart.withoutSignature(tick)) }
+
+    fun setOffset(ms: Int) = edit { it.copy(shiftMs = ms) }
+
+    fun firstBeatHere() {
+        setOffset((audioSeconds(cursor.toDouble()) * 1000).roundToInt())
+        cursor = 0f
+    }
+
+    fun syncBeat(rawTick: Float) {
+        val chart = document.chart
+        val next = chart.synced(chart.snap(rawTick, 4), chart.seconds(rawTick.toDouble()))
+        if (next == null) message = "That beat cannot be moved there"
+        else edit { it.copy(chart = next) }
+    }
+
+    override fun onCleared() {
+        engine.stop()
+    }
+
     val trackName get() = difficulty + instrument
     val track get() = document.chart.tracks[trackName] ?: Track()
     private val step get() = (document.chart.resolution * 4 / snap).coerceAtLeast(1)
@@ -88,7 +285,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val chart = Chart.parse(decode(bytes))
         val iniText = dir.read(INI_FILE)?.let(::decode).orEmpty()
         val meta = META_KEYS.associateWith { iniGet(iniText, it.lowercase()) ?: chart.meta(it) }
-        return Document(chart, meta) to iniText
+        val delay = iniGet(iniText, "delay")?.toIntOrNull()?.takeIf { it != 0 }
+        val shift = delay ?: (chart.offsetSeconds * 1000).roundToInt()
+        return Document(chart, meta, shift) to iniText
     }
 
     fun open(dir: SongDir) = io {
@@ -100,6 +299,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             val draft = runCatching { parse(safety.draft(dir))?.first }.getOrNull()
             Loaded(current, iniText, draft?.takeIf { it != current })
         }
+        resetAudio()
+
         ini = loaded.ini
         document = loaded.saved
         saved = loaded.saved
@@ -112,6 +313,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         difficulty = "Expert"
         instrument = INSTRUMENTS.keys.firstOrNull { "Expert$it" in loaded.saved.chart.tracks } ?: "Single"
         song = dir
+
+        loadAudio(dir)
     }
 
     fun create(name: String) {
@@ -144,9 +347,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun files(doc: Document): Pair<ByteArray, String> {
-        val chart = doc.chart.withMeta(doc.meta)
+        var chart = doc.chart.withMeta(doc.meta)
         var text = ini
         doc.meta.forEach { (key, value) -> text = iniSet(text, key.lowercase(), value) }
+        if (doc.shiftMs != (chart.offsetSeconds * 1000).roundToInt()) chart = chart.withOffset(doc.shiftMs)
+        if (doc.shiftMs != 0 || iniGet(text, "delay") != null) {
+            text = iniSet(text, "delay", "${doc.shiftMs}")
+        }
         return chart.write().toByteArray() to text
     }
 
@@ -198,6 +405,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun close() {
+        resetAudio()
+
         song = null
         recovery = null
         libraryVersion++
@@ -248,7 +457,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun setInfo(meta: Map<String, String>, bpm: Double?) = edit { doc ->
         var chart = doc.chart
         if (bpm != null && bpm in 1.0..999.0 && bpm != chart.startBpm) chart = chart.withStartBpm(bpm)
-        Document(chart, meta)
+        doc.copy(chart = chart, meta = meta)
     }
 
     fun toggleNote(tick: Int, lane: Int) = editTrack { it.toggleNote(tick, lane) }
