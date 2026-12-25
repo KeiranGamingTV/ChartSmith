@@ -214,13 +214,33 @@ private fun Controls(vm: EditorViewModel) {
         Tool("Zoom −", vm.zoom > 32f) { vm.zoom /= 1.33f }
         Tool("Zoom +", vm.zoom < 400f) { vm.zoom *= 1.33f }
         Tool("Paste", vm.canPaste) { vm.paste() }
+
+        if (vm.isDrums && !vm.selectMode && !vm.syncMode) {
+            if (vm.drumMode == DrumMode.PRO) {
+                Toggle("Cymbal", vm.placeFlags and CYMBAL != 0) { vm.placeFlags = vm.placeFlags xor CYMBAL }
+            }
+            Toggle("Accent", vm.placeFlags and ACCENT != 0) {
+                vm.placeFlags = (vm.placeFlags xor ACCENT) and GHOST.inv()
+            }
+            Toggle("Ghost", vm.placeFlags and GHOST != 0) {
+                vm.placeFlags = (vm.placeFlags xor GHOST) and ACCENT.inv()
+            }
+            if (vm.difficulty == "Expert") Toggle("2x kick", vm.twoKick) { vm.twoKick = !vm.twoKick }
+        }
+
         if (vm.selectMode) {
             val has = vm.selection != null
             Tool("Copy", has) { vm.copy() }
             Tool("Cut", has) { vm.cut() }
             Tool("Delete", has) { vm.delete() }
-            Tool("HOPO", has) { vm.toggleHopo() }
-            Tool("Tap", has) { vm.toggleTap() }
+            if (vm.isDrums) {
+                if (vm.drumMode == DrumMode.PRO) Tool("Cymbal", has) { vm.toggleFlag(CYMBAL) }
+                Tool("Accent", has) { vm.toggleFlag(ACCENT) }
+                Tool("Ghost", has) { vm.toggleFlag(GHOST) }
+            } else {
+                Tool("HOPO", has) { vm.toggleHopo() }
+                Tool("Tap", has) { vm.toggleTap() }
+            }
             Tool("Star", has) { vm.toggleStar() }
             Tool("Solo", has) { vm.toggleSolo() }
         }
@@ -245,6 +265,30 @@ private fun Position(vm: EditorViewModel) {
 private fun InfoDialog(vm: EditorViewModel, onClose: () -> Unit) {
     var meta by remember { mutableStateOf(vm.document.meta) }
     var bpm by remember { mutableStateOf(vm.document.chart.startBpm.toString()) }
+    var converting by remember { mutableStateOf(false) }
+    if (converting) {
+        val target = if (vm.isMidi) "notes.chart" else "notes.mid"
+        val old = if (vm.isMidi) "notes.mid" else "notes.chart"
+        AlertDialog(
+            onDismissRequest = { converting = false },
+            title = { Text("Convert to $target?") },
+            text = {
+                Text(
+                    "Notes, tempo, time signatures and events for guitar, bass, rhythm, co-op, keys and drums " +
+                        "are converted. Vocals, venue and any other part this editor doesn't edit are left out " +
+                        "of the new file. $old is kept as $old.bak."
+                )
+            },
+            confirmButton = {
+                TextButton({
+                    converting = false
+                    vm.convertFormat()
+                    onClose()
+                }) { Text("Convert") }
+            },
+            dismissButton = { TextButton({ converting = false }) { Text("Cancel") } }
+        )
+    }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Song info") },
@@ -259,6 +303,13 @@ private fun InfoDialog(vm: EditorViewModel, onClose: () -> Unit) {
                     )
                 }
                 OutlinedTextField(bpm, { bpm = it }, label = { Text("Starting BPM") }, singleLine = true)
+                Text("Drum type", Modifier.padding(top = 8.dp))
+                Row {
+                    listOf(DrumMode.FOUR to "4-lane", DrumMode.PRO to "Pro", DrumMode.FIVE to "5-lane").forEach {
+                        Toggle(it.second, vm.drumMode == it.first) { vm.setDrumMode(it.first) }
+                    }
+                }
+                Tool(if (vm.isMidi) "Convert to .chart" else "Convert to .mid") { converting = true }
             }
         },
         confirmButton = {
