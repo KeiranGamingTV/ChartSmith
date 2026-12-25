@@ -38,6 +38,12 @@ import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 
 @Composable
 fun LibraryScreen(vm: EditorViewModel) {
@@ -47,6 +53,8 @@ fun LibraryScreen(vm: EditorViewModel) {
     var browsing by rememberSaveable { mutableStateOf(false) }
     var naming by rememberSaveable { mutableStateOf(false) }
     var exportPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var importing by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf<File?>(null) }
     var deleting by remember { mutableStateOf<File?>(null) }
     val songs = remember(vm.libraryVersion) { vm.library.songs() }
 
@@ -68,6 +76,20 @@ fun LibraryScreen(vm: EditorViewModel) {
         val path = exportPath
         if (uri != null && path != null) vm.exportSong(File(path), uri)
     }
+    val pickZip = rememberLauncherForActivityResult(OpenDocument()) { uri ->
+        if (uri != null) vm.importPackage(uri, false)
+    }
+    val pickSng = rememberLauncherForActivityResult(OpenDocument()) { uri ->
+        if (uri != null) vm.importPackage(uri, true)
+    }
+    val saveZip = rememberLauncherForActivityResult(CreateDocument("application/zip")) { uri ->
+        val path = exportPath
+        if (uri != null && path != null) vm.exportPackage(File(path), uri, false)
+    }
+    val saveSng = rememberLauncherForActivityResult(CreateDocument("application/octet-stream")) { uri ->
+        val path = exportPath
+        if (uri != null && path != null) vm.exportPackage(File(path), uri, true)
+    }
 
     val current = root
     if (browsing && current != null) {
@@ -79,13 +101,29 @@ fun LibraryScreen(vm: EditorViewModel) {
         Text("ChartSmith", style = MaterialTheme.typography.headlineSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button({ naming = true }) { Text("New") }
-            OutlinedButton({ pickImport.launch(null) }) { Text("Import") }
+                        Box {
+                OutlinedButton({ importing = true }) { Text("Import") }
+                DropdownMenu(importing, { importing = false }) {
+                    DropdownMenuItem({ Text("Song folder") }, {
+                        importing = false
+                        pickImport.launch(null)
+                    })
+                    DropdownMenuItem({ Text(".zip file") }, {
+                        importing = false
+                        pickZip.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                    })
+                    DropdownMenuItem({ Text(".sng file") }, {
+                        importing = false
+                        pickSng.launch(arrayOf("*/*"))
+                    })
+                }
+            }
             OutlinedButton({ if (root == null) pickRoot.launch(null) else browsing = true }) {
                 Text("Songs folder")
             }
         }
         Text("Library", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
-        if (songs.isEmpty()) Text("No songs yet. Create one or import a song folder.")
+        if (songs.isEmpty()) Text("No songs yet. Create one or import a song.")
         LazyColumn {
             items(songs, key = { it.path }) { dir ->
                 Row(
@@ -95,7 +133,7 @@ fun LibraryScreen(vm: EditorViewModel) {
                     Text(dir.name, Modifier.weight(1f).padding(vertical = 14.dp))
                     TextButton({
                         exportPath = dir.path
-                        pickExport.launch(null)
+                        exporting = dir
                     }) { Text("Export") }
                     TextButton({ deleting = dir }) { Text("Delete") }
                 }
@@ -117,6 +155,31 @@ fun LibraryScreen(vm: EditorViewModel) {
                 }) { Text("Create") }
             },
             dismissButton = { TextButton({ naming = false }) { Text("Cancel") } }
+        )
+    }
+
+    exporting?.let { dir ->
+        AlertDialog(
+            onDismissRequest = { exporting = null },
+            title = { Text("Export ${dir.name}") },
+            text = {
+                Column {
+                    TextButton({
+                        exporting = null
+                        pickExport.launch(null)
+                    }) { Text("To a folder") }
+                    TextButton({
+                        exporting = null
+                        saveZip.launch("${dir.name}.zip")
+                    }) { Text("As a .zip") }
+                    TextButton({
+                        exporting = null
+                        saveSng.launch("${dir.name}.sng")
+                    }) { Text("As a .sng") }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton({ exporting = null }) { Text("Cancel") } }
         )
     }
 
