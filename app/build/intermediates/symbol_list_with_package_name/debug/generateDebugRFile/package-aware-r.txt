@@ -1,0 +1,3 @@
+com.keiranhaas.chartsmith
+string app_name
+style Theme_ChartSmith
