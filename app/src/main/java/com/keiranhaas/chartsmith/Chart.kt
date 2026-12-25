@@ -220,6 +220,84 @@ data class Chart(
         return (start + (((tick - start) / step).roundToInt() * step).roundToInt()).coerceAtLeast(0)
     }
 
+    val tempos: List<Pair<Int, Double>> by lazy {
+        val found = sections["SyncTrack"].orEmpty().mapNotNull {
+            val tick = it.key.toIntOrNull()
+            val parts = it.value.split(Regex("\\s+"))
+            val bpm = parts.getOrNull(1)?.toDoubleOrNull()?.div(1000)
+            if (tick == null || parts[0] != "B" || bpm == null || bpm <= 0) null else tick to bpm
+        }.sortedBy { it.first }
+        if (found.firstOrNull()?.first == 0) found else listOf(0 to 120.0) + found
+    }
+
+    private val tempoTimes: List<Double> by lazy {
+        var time = 0.0
+        tempos.mapIndexed { i, (tick, _) ->
+            if (i > 0) time += (tick - tempos[i - 1].first) * 60.0 / (tempos[i - 1].second * resolution)
+            time
+        }
+    }
+
+    fun seconds(tick: Double): Double {
+        val i = tempos.indexOfLast { it.first <= tick }.coerceAtLeast(0)
+        return tempoTimes[i] + (tick - tempos[i].first) * 60.0 / (tempos[i].second * resolution)
+    }
+
+    fun tickAt(seconds: Double): Double {
+        val i = tempoTimes.indexOfLast { it <= seconds }.coerceAtLeast(0)
+        return tempos[i].first + (seconds - tempoTimes[i]) * tempos[i].second * resolution / 60.0
+    }
+
+    fun bpmAt(tick: Int) = tempos.last { it.first <= tick }.second
+
+    fun signatureLabels(): List<Pair<Int, String>> = sections["SyncTrack"].orEmpty().mapNotNull {
+        val tick = it.key.toIntOrNull()
+        val parts = it.value.split(Regex("\\s+"))
+        if (tick == null || parts[0] != "TS") return@mapNotNull null
+        val power = parts.getOrNull(2)?.toIntOrNull() ?: 2
+        tick to "${parts.getOrNull(1)}/${1 shl power.coerceIn(0, 6)}"
+    }
+
+    private fun withSync(tick: Int, kind: String, value: String?): Chart {
+        val entries = sections["SyncTrack"].orEmpty().filterNot {
+            val at = it.key.toIntOrNull() ?: return@filterNot false
+            (at == tick && it.value.startsWith("$kind ")) ||
+                (kind == "B" && at >= tick && it.value.startsWith("A "))
+        }.toMutableList()
+        if (value != null) entries += Entry("$tick", "$kind $value")
+        val order = listOf("TS", "B", "A")
+        val sorted = entries.sortedWith(
+            compareBy({ it.key.toIntOrNull() ?: 0 }, { order.indexOf(it.value.substringBefore(' ')) })
+        )
+        return copy(sections = sections + ("SyncTrack" to sorted))
+    }
+
+    fun withTempo(tick: Int, bpm: Double) = withSync(tick, "B", "${(bpm * 1000).roundToInt()}")
+
+    fun withoutTempo(tick: Int) = if (tick == 0) this else withSync(tick, "B", null)
+
+    fun withSignature(tick: Int, count: Int, power: Int) =
+        withSync(tick, "TS", if (power == 2) "$count" else "$count $power")
+
+    fun withoutSignature(tick: Int) = if (tick == 0) this else withSync(tick, "TS", null)
+
+    fun synced(beat: Int, time: Double): Chart? {
+        if (beat <= 0) return null
+        val marker = tempos.last { it.first < beat }.first
+        val span = time - seconds(marker.toDouble())
+        if (span <= 0) return null
+        val bpm = (beat - marker) * 60.0 / (resolution * span)
+        if (bpm !in 20.0..999.0) return null
+        return withTempo(marker, bpm).withTempo(beat, bpm)
+    }
+
+    val offsetSeconds: Double get() = meta("Offset").toDoubleOrNull() ?: 0.0
+
+    fun withOffset(ms: Int): Chart {
+        val entries = sections["Song"].orEmpty().filterNot { it.key.equals("Offset", true) }
+        return copy(sections = sections + ("Song" to entries + Entry("Offset", "${ms / 1000.0}")))
+    }
+
     fun labels(): List<Pair<Int, String>> = sections["Events"].orEmpty().mapNotNull {
         val tick = it.key.toIntOrNull() ?: return@mapNotNull null
         val text = it.value.removePrefix("E ").trim('"')
