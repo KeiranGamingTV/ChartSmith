@@ -104,16 +104,18 @@ fun EditorScreen(vm: EditorViewModel) {
                 Row(Modifier.weight(1f)) {
                     Column(Modifier.width(240.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
                         Controls(vm)
+                        ReducePanel(vm)
                         Transport(vm)
                     }
                     Column(Modifier.weight(1f)) {
-                        ChartGrid(vm, Modifier.weight(1f).fillMaxWidth())
+                        Workspace(vm, true, Modifier.weight(1f).fillMaxWidth())
                         Position(vm)
                     }
                 }
             } else {
                 Controls(vm)
-                ChartGrid(vm, Modifier.weight(1f).fillMaxWidth())
+                ReducePanel(vm)
+                Workspace(vm, false, Modifier.weight(1f).fillMaxWidth())
                 Position(vm)
                 Transport(vm)
             }
@@ -121,6 +123,8 @@ fun EditorScreen(vm: EditorViewModel) {
     }
 
     if (showInfo) InfoDialog(vm) { showInfo = false }
+
+    ToolDialogs(vm)
 
     if (vm.recovery != null) {
         AlertDialog(
@@ -214,6 +218,11 @@ private fun Controls(vm: EditorViewModel) {
         Tool("Zoom −", vm.zoom > 32f) { vm.zoom /= 1.33f }
         Tool("Zoom +", vm.zoom < 400f) { vm.zoom *= 1.33f }
         Tool("Paste", vm.canPaste) { vm.paste() }
+        if (vm.preview) {
+            Tool("Speed −", vm.highwaySpeed > 0.5f) { vm.highwaySpeed = (vm.highwaySpeed - 0.25f).coerceAtLeast(0.5f) }
+            Tool("Speed +", vm.highwaySpeed < 3f) { vm.highwaySpeed = (vm.highwaySpeed + 0.25f).coerceAtMost(3f) }
+        }
+        MoreMenu(vm)
 
         if (vm.isDrums && !vm.selectMode && !vm.syncMode) {
             if (vm.drumMode == DrumMode.PRO) {
