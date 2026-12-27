@@ -59,7 +59,7 @@ fun EditorScreen(vm: EditorViewModel) {
 
     LaunchedEffect(
         vm.document, vm.trackName, vm.metronome, vm.noteClicks,
-        vm.muted, vm.soloed, vm.stems, vm.loop
+        vm.muted, vm.soloed, vm.stems, vm.loop, vm.tonePreview
     ) {
         vm.updateAudio()
     }
@@ -192,9 +192,16 @@ fun <T> Picker(value: T, options: List<T>, label: (T) -> String, onPick: (T) -> 
 @Composable
 private fun Controls(vm: EditorViewModel) {
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        Picker(vm.instrument, INSTRUMENTS.keys.toList(), { INSTRUMENTS.getValue(it) }) {
-            vm.instrument = it
-            vm.clearSelection()
+        Picker(vm.instrument, INSTRUMENTS.keys.toList() + VOCAL_KEYS, { instrumentLabel(it) }) {
+            vm.chooseInstrument(it)
+        }
+        if (vm.isVocals) {
+            Picker(vm.snap, SNAPS, { "1/$it" }) { vm.snap = it }
+            Tool("Zoom −", vm.zoom > 32f) { vm.zoom /= 1.33f }
+            Tool("Zoom +", vm.zoom < 400f) { vm.zoom *= 1.33f }
+            MoreMenu(vm)
+            VocalControls(vm)
+            return@FlowRow
         }
         Picker(vm.difficulty, DIFFICULTIES, { it }) {
             vm.difficulty = it
@@ -284,8 +291,10 @@ private fun InfoDialog(vm: EditorViewModel, onClose: () -> Unit) {
             text = {
                 Text(
                     "Notes, tempo, time signatures and events for guitar, bass, rhythm, co-op, keys and drums " +
-                        "are converted. Vocals, venue and any other part this editor doesn't edit are left out " +
-                        "of the new file. $old is kept as $old.bak."
+                            "are converted." +
+                            (if (vm.isMidi) " Vocals can't be stored in a .chart file, so they are left out. " else " ") +
+                            "Venue and any other part this editor doesn't edit are left out too. " +
+                            "$old is kept as $old.bak."
                 )
             },
             confirmButton = {

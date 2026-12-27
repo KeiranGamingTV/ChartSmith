@@ -92,6 +92,7 @@ object MidiCodec {
 
         file.tracks.forEachIndexed { index, track ->
             val inst = MIDI_NAMES.entries.firstOrNull { it.value.equals(track.name, true) }?.key
+            val vocal = MidiVocals.keyOf(track.name)
             when {
                 index == 0 -> {
                     order += CONDUCTOR
@@ -121,6 +122,15 @@ object MidiCodec {
                         } else rest += e
                     }
                     raw[EVENTS] = RawTrack(track.name, rest)
+                }
+                vocal != null && vocal !in tracks -> {
+                    val name = VOCAL_MIDI.getValue(vocal)
+                    order += name
+                    val (found, rest) = MidiVocals.read(track.events)
+                    if (found.notes.isNotEmpty() || found.phrases.isNotEmpty() || found.phrases2.isNotEmpty() || found.star.isNotEmpty()) {
+                        tracks[vocal] = found
+                    }
+                    raw[name] = RawTrack(track.name, rest)
                 }
                 inst != null && taken.add(inst) -> {
                     val name = MIDI_NAMES.getValue(inst)
@@ -260,6 +270,11 @@ object MidiCodec {
             val has = DIFFICULTIES.any { (it + inst) in chart.tracks }
             if (has && name !in order) order.add(name)
         }
+        for ((vocal, name) in VOCAL_MIDI) {
+            val t = chart.tracks[vocal]
+            val has = t != null && (t.notes.isNotEmpty() || t.phrases.isNotEmpty() || t.phrases2.isNotEmpty() || t.star.isNotEmpty())
+            if (has && name !in order) order.add(name)
+        }
         val out = ArrayList<MidiTrackData>()
         for (key in order) {
             val raw = extra.raw[key]
@@ -270,6 +285,19 @@ object MidiCodec {
                     if (items.isNotEmpty()) out += MidiTrackData(raw?.name ?: "EVENTS", sortItems(items))
                 }
                 key.startsWith("#") -> if (raw != null) out += MidiTrackData(raw.name, raw.events)
+                key in VOCAL_MIDI.values -> {
+                    val vocal = VOCAL_MIDI.entries.first { it.value == key }.key
+                    val track = chart.tracks[vocal]
+                    if (track == null && raw?.events.isNullOrEmpty()) continue
+                    val items = ArrayList<Item>()
+                    var seq = 0
+                    fun add(e: MidiEvent, rank: Int) {
+                        items += Item(e, rank, seq++)
+                    }
+                    if (track != null) MidiVocals.write(track, ::add)
+                    raw?.events?.forEach { add(it, if (it.isNoteOff) 0 else 3) }
+                    out += MidiTrackData(raw?.name ?: key, sortItems(items))
+                }
                 else -> {
                     val inst = MIDI_NAMES.entries.firstOrNull { it.value == key }?.key ?: continue
                     val has = DIFFICULTIES.any { (it + inst) in chart.tracks }

@@ -184,22 +184,65 @@ class Library(private val context: Context) {
         }
     }
 
-    fun export(song: File, uri: Uri) {
+    private fun encodeStems(song: File, work: File, progress: (String) -> Unit): Map<String, File> {
+        work.deleteRecursively()
+        work.mkdirs()
+        val loader = AudioLoader(context)
+        val stems = LocalDir(song).audio().sortedBy { it.name.lowercase() }
+        val result = LinkedHashMap<String, File>()
+        val byBase = HashMap<String, File>()
+        val todo = stems.distinctBy { it.name.substringBeforeLast('.').lowercase() }
+        todo.forEachIndexed { index, audio ->
+            val target = File(work, audio.name.substringBeforeLast('.') + ".mp3")
+            val label = "Encoding ${target.name} (${index + 1}/${todo.size})"
+            progress(label)
+            val stem = loader.load(audio) { false }
+            var last = -1
+            target.outputStream().buffered().use { out ->
+                Mp3.encode(stem.pcm, stem.frames, out, { fraction ->
+                    val percent = (fraction * 100).toInt()
+                    if (percent != last) {
+                        last = percent
+                        progress("$label $percent%")
+                    }
+                })
+            }
+            byBase[audio.name.substringBeforeLast('.').lowercase()] = target
+        }
+        for (audio in stems) result[audio.name] = byBase.getValue(audio.name.substringBeforeLast('.').lowercase())
+        return result
+    }
+
+    private fun withMp3(song: File, progress: (String) -> Unit, block: (List<Pair<String, File>>) -> Unit) {
+        val work = File(context.cacheDir, "export")
+        try {
+            val encoded = encodeStems(song, work, progress)
+            val files = song.listFiles().orEmpty()
+                .filter { it.isFile && isPackable(it.name) && it.name !in encoded }
+                .map { it.name to it } + encoded.values.distinct().map { it.name to it }
+            progress("Writing…")
+            block(files.sortedBy { it.first })
+        } finally {
+            work.deleteRecursively()
+        }
+    }
+
+    fun export(song: File, uri: Uri, progress: (String) -> Unit) {
         val parent = DocumentFile.fromTreeUri(context, uri) ?: throw IOException("Folder unavailable")
-        val folder = parent.createDirectory(song.name) ?: throw IOException("Could not create folder")
-        for (file in song.listFiles().orEmpty().filter { it.isFile }) {
-            val out = folder.createFile("application/octet-stream", file.name)
-                ?: throw IOException("Could not create ${file.name}")
-            context.contentResolver.openOutputStream(out.uri)?.use { output ->
-                file.inputStream().use { it.copyTo(output) }
+        withMp3(song, progress) { files ->
+            val folder = parent.createDirectory(song.name) ?: throw IOException("Could not create folder")
+            for ((name, file) in files) {
+                val out = folder.createFile("application/octet-stream", name)
+                    ?: throw IOException("Could not create $name")
+                context.contentResolver.openOutputStream(out.uri)?.use { output ->
+                    file.inputStream().use { it.copyTo(output) }
+                }
             }
         }
     }
 
-    private fun packFiles(song: File) = song.listFiles().orEmpty()
-        .filter { it.isFile && isPackable(it.name) }
-        .sortedBy { it.name }
-        .map { file -> PackFile(file.name, file.length()) { file.inputStream() } }
+    private fun packFiles(files: List<Pair<String, File>>) =
+        files.map { (name, file) -> PackFile(name, file.length()) { file.inputStream() } }
 
     private fun requireSong(files: List<PackFile>) {
         if (files.none { it.name.equals(CHART_FILE, true) || it.name.equals(MID_FILE, true) }) {
@@ -207,19 +250,23 @@ class Library(private val context: Context) {
         }
     }
 
-    fun exportZip(song: File, uri: Uri) {
-        val files = packFiles(song)
-        requireSong(files)
-        val out = context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Could not write the file")
-        out.use { Zips.write(it, safeName(song.name), files) }
+    fun exportZip(song: File, uri: Uri, progress: (String) -> Unit) {
+        withMp3(song, progress) { found ->
+            val files = packFiles(found)
+            requireSong(files)
+            val out = context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Could not write the file")
+            out.use { Zips.write(it, safeName(song.name), files) }
+        }
     }
 
-    fun exportSng(song: File, uri: Uri) {
-        val files = packFiles(song).filter { !it.name.equals(INI_FILE, true) }
-        requireSong(files)
-        val ini = File(song, INI_FILE).takeIf { it.exists() }?.readBytes()?.let(::decode).orEmpty()
-        val out = context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Could not write the file")
-        out.use { Sng.write(it, iniPairs(ini), files) }
+    fun exportSng(song: File, uri: Uri, progress: (String) -> Unit) {
+        withMp3(song, progress) { found ->
+            val files = packFiles(found.filter { !it.first.equals(INI_FILE, true) })
+            requireSong(files)
+            val ini = File(song, INI_FILE).takeIf { it.exists() }?.readBytes()?.let(::decode).orEmpty()
+            val out = context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Could not write the file")
+            out.use { Sng.write(it, iniPairs(ini), files) }
+        }
     }
 
     fun importZip(uri: Uri) {

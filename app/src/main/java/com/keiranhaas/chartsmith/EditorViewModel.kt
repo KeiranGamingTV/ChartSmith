@@ -49,6 +49,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     var message by mutableStateOf<String?>(null)
     var busy by mutableStateOf(false)
         private set
+    var progress by mutableStateOf<String?>(null)
+        private set
     var libraryVersion by mutableIntStateOf(0)
         private set
 
@@ -86,6 +88,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     var placeFlags by mutableIntStateOf(0)
     var twoKick by mutableStateOf(false)
     val isDrums get() = instrument == "Drums"
+    val isVocals get() = instrument in VOCAL_KEYS
+    val vocalKind get() = phraseKind(instrument)
+    var vNote by mutableStateOf<Note?>(null)
+    var vPhrase by mutableStateOf<Span?>(null)
+    var vTop by mutableIntStateOf(70)
+    var tonePreview by mutableStateOf(true)
+    var lyricQueue by mutableStateOf<List<String>>(emptyList())
+    private var pendingInstrument: String? = null
     val drumMode get() = document.drumMode
 
     private val engine = AudioEngine()
@@ -145,6 +155,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             IntArray(list.size) { list[it].second }
         )
         engine.stems = audibleStems
+        engine.tones = if (isVocals && tonePreview) {
+            val voiced = track.notes.filter { Vocals.hasTone(it) }.sortedBy { it.tick }
+            Tones(
+                LongArray(voiced.size) { frameOf(voiced[it].tick) },
+                LongArray(voiced.size) { frameOf(voiced[it].tick + voiced[it].length) },
+                DoubleArray(voiced.size) { pitchHz(voiced[it].lane) }
+            )
+        } else Tones()
         engine.loop = loop?.let { frameOf(it.first) until maxOf(frameOf(it.last), frameOf(it.first) + RATE / 10) }
         endFrame = frameOf(end)
     }
@@ -280,7 +298,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         engine.stop()
     }
 
-    val trackName get() = difficulty + instrument
+    val trackName get() = if (isVocals) instrument else difficulty + instrument
     val track get() = document.chart.tracks[trackName] ?: Track()
     val shownTrack get() = reduce?.let { it.result.tracks[it.shown] } ?: track
     val reduceSources get() = DIFFICULTIES.filter { it != "Easy" && hasNotes(it) }
@@ -330,6 +348,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun jumpTo(issue: Issue) {
         pause()
         issue.track?.let { name ->
+            if (name in VOCAL_KEYS) {
+                instrument = name
+                vNote = null
+                vPhrase = null
+            }
             val level = DIFFICULTIES.firstOrNull { name.startsWith(it) }
             if (level != null) {
                 difficulty = level
@@ -470,12 +493,22 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun exportPackage(dir: File, uri: android.net.Uri, sng: Boolean) = io {
-        withContext(Dispatchers.IO) { if (sng) library.exportSng(dir, uri) else library.exportZip(dir, uri) }
+        try {
+            withContext(Dispatchers.IO) {
+                if (sng) library.exportSng(dir, uri) { progress = it } else library.exportZip(dir, uri) { progress = it }
+            }
+        } finally {
+            progress = null
+        }
         message = "Song exported"
     }
 
     fun exportSong(dir: File, uri: android.net.Uri) = io {
-        withContext(Dispatchers.IO) { library.export(dir, uri) }
+        try {
+            withContext(Dispatchers.IO) { library.export(dir, uri) { progress = it } }
+        } finally {
+            progress = null
+        }
         message = "Song exported"
     }
 
@@ -646,11 +679,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (mode != DrumMode.PRO) placeFlags = placeFlags and CYMBAL.inv()
     }
 
-    fun convertFormat() {
+    fun convertFormat(then: () -> Unit = {}) {
         val dir = song ?: return
         val toMidi = !isMidi
         val doc = document
-        val converted = if (toMidi) doc else doc.copy(chart = doc.chart.copy(midi = null))
+        val converted = if (toMidi) doc else doc.copy(
+            chart = doc.chart.copy(midi = null, tracks = doc.chart.tracks.filterKeys { it !in VOCAL_KEYS })
+        )
         val old = fileName
         val next = if (toMidi) MID_FILE else CHART_FILE
         io {
@@ -666,11 +701,157 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             ini = iniText
             document = converted
             saved = converted
+            if (!toMidi && isVocals) chooseInstrument(INSTRUMENTS.keys.first())
             message = "Converted to $next. The old file is kept as $old.bak."
+            then()
         }
     }
 
     fun removeNote(tick: Int, lane: Int) = editTrack { it.removeNote(tick, lane) }
+
+    private val res get() = document.chart.resolution
+
+    fun chooseInstrument(key: String) {
+        if (key in VOCAL_KEYS && !isMidi) {
+            pendingInstrument = key
+            toolDialog = "vocalconvert"
+            return
+        }
+        instrument = key
+        clearSelection()
+        vNote = null
+        vPhrase = null
+        if (key in VOCAL_KEYS) {
+            selectMode = false
+            syncMode = false
+            preview = false
+        }
+    }
+
+    fun confirmVocalConvert() {
+        val key = pendingInstrument ?: return
+        toolDialog = null
+        convertFormat { chooseInstrument(key) }
+    }
+
+    fun previewPitch(pitch: Int) {
+        if (!tonePreview || playing || pitch !in VOCAL_LOW..VOCAL_HIGH) return
+        runCatching { engine.beep(pitchHz(pitch)) }
+    }
+
+    private fun findVocal(tick: Int, perc: Boolean) =
+        track.notes.firstOrNull { it.tick == tick && Vocals.isPercussion(it) == perc }
+
+    fun addVocalNote(tick: Int, pitch: Int) {
+        val perc = pitch == PERC_SHOWN
+        val text = if (perc) "" else lyricQueue.firstOrNull().orEmpty()
+        val length = if (perc) maxOf(res / 8, 1) else Vocals.defaultLength(res, snap)
+        editTrack { Vocals.put(it, Note(tick, pitch, length, 0, text), res) }
+        if (!perc && lyricQueue.isNotEmpty()) lyricQueue = lyricQueue.drop(1)
+        vNote = findVocal(tick, perc)
+        vPhrase = null
+        previewPitch(pitch)
+    }
+
+    fun selectVocalNote(note: Note?) {
+        vNote = note
+        vPhrase = null
+        if (note != null && Vocals.hasTone(note)) previewPitch(note.lane)
+    }
+
+    fun moveVocalNote(note: Note, tick: Int, pitch: Int) {
+        editTrack { Vocals.move(it, note, tick, pitch, res) }
+        vNote = findVocal(tick.coerceAtLeast(0), Vocals.isPercussion(note))
+        previewPitch(pitch)
+    }
+
+    fun resizeVocalNote(note: Note, length: Int) {
+        editTrack { Vocals.resize(it, note, length, res) }
+        vNote = findVocal(note.tick, false)
+    }
+
+    fun setVocalText(note: Note, text: String) {
+        editTrack { Vocals.setText(it, note, text) }
+        vNote = note.copy(text = text)
+    }
+
+    fun toggleVocalNonPitched() {
+        val note = vNote ?: return
+        setVocalText(note, Vocals.toggleNonPitched(note.text))
+    }
+
+    fun toggleVocalHidden() {
+        val note = vNote ?: return
+        editTrack { Vocals.toggleHidden(it, note) }
+        vNote = findVocal(note.tick, true)
+    }
+
+    fun deleteVocalNote() {
+        val note = vNote ?: return
+        editTrack { Vocals.remove(it, note) }
+        vNote = null
+    }
+
+    fun selectNextVocalNote(): Boolean {
+        val current = vNote ?: return false
+        val next = track.notes.filter { !Vocals.isPercussion(it) && it.tick > current.tick }
+            .minByOrNull { it.tick } ?: return false
+        vNote = next
+        cursor = next.tick.toFloat()
+        return true
+    }
+
+    fun addVocalPhrase(tick: Int) {
+        val kind = vocalKind
+        if (kind == 0) return
+        editTrack { Vocals.addPhrase(it, kind, Span(tick, res * 4)) }
+        vPhrase = Vocals.phrases(track, kind).firstOrNull { it.tick == tick }
+        vNote = null
+    }
+
+    fun selectVocalPhrase(span: Span?) {
+        vPhrase = span
+        vNote = null
+    }
+
+    fun resizeVocalPhrase(span: Span, end: Int) {
+        val kind = vocalKind
+        editTrack { Vocals.resizePhrase(it, kind, span, end, res) }
+        vPhrase = Vocals.phrases(track, kind).firstOrNull { it.tick == span.tick }
+    }
+
+    fun deleteVocalPhrase() {
+        val span = vPhrase ?: return
+        val kind = vocalKind
+        editTrack { Vocals.removePhrase(it, kind, span) }
+        vPhrase = null
+    }
+
+    fun toggleVocalStar() {
+        val span = vPhrase ?: return
+        if (vocalKind != 1) return
+        editTrack { Vocals.toggleStar(it, span) }
+    }
+
+    fun autoPhrases() {
+        val kind = vocalKind
+        if (kind == 0) return
+        editTrack { Vocals.autoPhrases(it, kind, res * 2) }
+        vPhrase = null
+    }
+
+    fun fillLyrics(lines: List<List<String>>, makePhrases: Boolean): Int {
+        val from = cursor.roundToInt().coerceAtLeast(0)
+        val kind = if (makePhrases) vocalKind else 0
+        val used = Lyrics.assign(track, lines, from, kind, true).second
+        editTrack { Lyrics.assign(it, lines, from, kind, true).first }
+        vNote = vNote?.let { n -> track.notes.firstOrNull { it.tick == n.tick && it.lane == n.lane } }
+        return used
+    }
+
+    fun queueLyrics(lines: List<List<String>>) {
+        lyricQueue = lines.flatten()
+    }
 
     fun sustain(lane: Int, tick: Int) = editTrack { it.sustain(lane, tick) }
 

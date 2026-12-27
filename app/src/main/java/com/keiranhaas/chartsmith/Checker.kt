@@ -27,6 +27,10 @@ object Checker {
         }
 
         for ((name, track) in chart.tracks) {
+            if (name in VOCAL_KEYS) {
+                vocalChecks(name, track, out)
+                continue
+            }
             val diff = DIFFICULTIES.firstOrNull { name.startsWith(it) } ?: continue
             val drums = name.removePrefix(diff) == "Drums"
             if (track.notes.isEmpty()) continue
@@ -49,6 +53,34 @@ object Checker {
             }
         }
         return out.sortedWith(compareBy({ it.level.ordinal }, { it.track.orEmpty() }, { it.tick }))
+    }
+
+    private fun vocalChecks(name: String, track: Track, out: MutableList<Issue>) {
+        val label = VOCAL_LABELS.getValue(name)
+        val pitched = track.notes.filter { !Vocals.isPercussion(it) }.sortedBy { it.tick }
+        pitched.forEachIndexed { i, n ->
+            val next = pitched.getOrNull(i + 1)
+            if (n.lane !in VOCAL_LOW..VOCAL_HIGH) {
+                out += Issue(Level.ERROR, name, n.tick, "$label note is outside the vocal range.")
+            }
+            if (next != null && next.tick < n.tick + n.length) {
+                out += Issue(Level.ERROR, name, n.tick, "$label notes overlap.")
+            }
+        }
+        val blank = pitched.filter { it.text.isEmpty() }
+        if (blank.isNotEmpty()) {
+            out += Issue(Level.WARNING, name, blank.first().tick, "${blank.size} $label notes have no lyric.")
+        }
+        val kind = phraseKind(name)
+        if (kind == 1) {
+            val outside = pitched.filter { n -> track.phrases.none { n.tick >= it.tick && n.tick < it.tick + it.length } }
+            if (outside.isNotEmpty()) {
+                out += Issue(Level.WARNING, name, outside.first().tick, "${outside.size} $label notes are outside any phrase.")
+            }
+            track.phrases.filter { p -> pitched.none { it.tick >= p.tick && it.tick < p.tick + p.length } }.forEach {
+                out += Issue(Level.WARNING, name, it.tick, "$label phrase has no notes.")
+            }
+        }
     }
 
     private fun fretChecks(name: String, diff: String, track: Track, res: Int, out: MutableList<Issue>) {

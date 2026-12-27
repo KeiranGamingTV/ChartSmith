@@ -22,7 +22,7 @@ val INSTRUMENTS = linkedMapOf(
 private val EDITABLE = DIFFICULTIES.flatMap { d -> INSTRUMENTS.keys.map { d + it } }.toSet()
 
 data class Entry(val key: String, val value: String)
-data class Note(val tick: Int, val lane: Int, val length: Int = 0, val flags: Int = 0)
+data class Note(val tick: Int, val lane: Int, val length: Int = 0, val flags: Int = 0, val text: String = "")
 data class Span(val tick: Int, val length: Int)
 data class Beat(val tick: Int, val measure: Int?)
 
@@ -32,7 +32,9 @@ data class Track(
     val taps: Set<Int> = emptySet(),
     val star: List<Span> = emptyList(),
     val solos: List<Span> = emptyList(),
-    val other: List<Entry> = emptyList()
+    val other: List<Entry> = emptyList(),
+    val phrases: List<Span> = emptyList(),
+    val phrases2: List<Span> = emptyList()
 ) {
     private fun cleaned(): Track {
         val ticks = notes.mapTo(HashSet()) { it.tick }
@@ -401,7 +403,7 @@ data class Chart(
     }
 
     fun write(): String {
-        val names = sections.keys + tracks.keys.filter { it !in sections }
+        val names = sections.keys + tracks.keys.filter { it !in sections && it !in VOCAL_KEYS }
         return buildString {
             for (name in names) {
                 val entries = tracks[name]?.toEntries(name.endsWith("Drums")) ?: sections[name].orEmpty()

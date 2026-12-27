@@ -39,22 +39,26 @@ fun MoreMenu(vm: EditorViewModel) {
     Box {
         Tool("More ▾") { open = true }
         DropdownMenu(open, { open = false }) {
-            DropdownMenuItem({ Text(if (vm.preview) "Hide highway preview" else "Highway preview") }, {
-                open = false
-                vm.preview = !vm.preview
-            })
-            DropdownMenuItem({ Text("Auto-reduce…") }, {
-                open = false
-                vm.toolDialog = "reduce"
-            })
+            if (!vm.isVocals) {
+                DropdownMenuItem({ Text(if (vm.preview) "Hide highway preview" else "Highway preview") }, {
+                    open = false
+                    vm.preview = !vm.preview
+                })
+                DropdownMenuItem({ Text("Auto-reduce…") }, {
+                    open = false
+                    vm.toolDialog = "reduce"
+                })
+            }
             DropdownMenuItem({ Text("Check chart") }, {
                 open = false
                 vm.runCheck()
             })
-            DropdownMenuItem({ Text("Stats and density") }, {
-                open = false
-                vm.toolDialog = "stats"
-            })
+            if (!vm.isVocals) {
+                DropdownMenuItem({ Text("Stats and density") }, {
+                    open = false
+                    vm.toolDialog = "stats"
+                })
+            }
         }
     }
 }
@@ -65,6 +69,9 @@ fun ToolDialogs(vm: EditorViewModel) {
         "reduce" -> ReduceSetup(vm) { vm.toolDialog = null }
         "check" -> CheckDialog(vm) { vm.toolDialog = null }
         "stats" -> StatsDialog(vm) { vm.toolDialog = null }
+        "lyric" -> LyricDialog(vm)
+        "lyrics" -> LyricsDialog(vm)
+        "vocalconvert" -> VocalConvertDialog(vm)
     }
 }
 
@@ -166,7 +173,8 @@ private fun CheckDialog(vm: EditorViewModel, onClose: () -> Unit) {
                         val seconds = chart.seconds(issue.tick.toDouble()).coerceAtLeast(0.0)
                         val where = issue.track?.let { track ->
                             val diff = DIFFICULTIES.firstOrNull { track.startsWith(it) }.orEmpty()
-                            "${INSTRUMENTS[track.removePrefix(diff)] ?: track.removePrefix(diff)} $diff, " +
+                            val label = instrumentLabel(track.removePrefix(diff))
+                            "${if (diff.isEmpty()) label else "$label $diff"}, " +
                                 "%d:%05.2f".format((seconds / 60).toInt(), seconds % 60)
                         } ?: "Whole chart"
                         Row(

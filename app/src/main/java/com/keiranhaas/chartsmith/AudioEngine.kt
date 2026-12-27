@@ -13,7 +13,11 @@ private const val CHUNK = 1024
 
 class Clicks(val frames: LongArray = LongArray(0), val kinds: IntArray = IntArray(0))
 
+class Tones(val starts: LongArray = LongArray(0), val ends: LongArray = LongArray(0), val hz: DoubleArray = DoubleArray(0))
+
 class AudioEngine {
+    @Volatile var tones = Tones()
+    private var beepTrack: AudioTrack? = null
     @Volatile var stems: List<Stem> = emptyList()
     @Volatile var clicks = Clicks()
     @Volatile var loop: LongRange? = null
@@ -113,9 +117,58 @@ class AudioEngine {
             }
             index++
         }
+        val voice = tones
+        if (voice.starts.isNotEmpty()) {
+            var index = voice.starts.binarySearch(position)
+            index = if (index >= 0) index else -index - 2
+            if (index < 0) index = 0
+            val fade = RATE / 200f
+            while (index < voice.starts.size && voice.starts[index] < position + count) {
+                val first = voice.starts[index]
+                val last = voice.ends[index]
+                for (frame in maxOf(first, position) until minOf(last, position + count)) {
+                    val level = minOf(1f, minOf(frame - first, last - frame).toFloat() / fade)
+                    val value = (sin(2 * PI * voice.hz[index] * frame / RATE) * 7000 * level).toFloat()
+                    val i = (frame - position).toInt()
+                    mix[i * 2] += value
+                    mix[i * 2 + 1] += value
+                }
+                index++
+            }
+        }
         for (i in 0 until count * 2) {
             samples[i] = mix[i].coerceIn(-32768f, 32767f).toInt().toShort()
         }
+    }
+
+    fun beep(hz: Double) {
+        val frames = RATE * 3 / 10
+        val edge = RATE / 100f
+        val data = ShortArray(frames) { i ->
+            val level = minOf(1f, minOf(i, frames - i).toFloat() / edge)
+            (sin(2 * PI * hz * i / RATE) * 9000 * level).toInt().toShort()
+        }
+        beepTrack?.release()
+        val out = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setSampleRate(RATE)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setBufferSizeInBytes(data.size * 2)
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .build()
+        out.write(data, 0, data.size)
+        out.play()
+        beepTrack = out
     }
 
     fun position(): Long {
@@ -141,5 +194,7 @@ class AudioEngine {
         track?.release()
         track = null
         thread = null
+        beepTrack?.release()
+        beepTrack = null
     }
 }

@@ -8,13 +8,16 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
@@ -53,7 +56,12 @@ class MainActivity : ComponentActivity() {
                     }
                     Box(Modifier.fillMaxSize().safeDrawingPadding()) {
                         if (vm.song == null) LibraryScreen(vm) else EditorScreen(vm)
-                        if (vm.busy) CircularProgressIndicator(Modifier.align(Alignment.Center))
+                        if (vm.busy) {
+                            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator()
+                                vm.progress?.let { Text(it, Modifier.padding(top = 12.dp)) }
+                            }
+                        }
                     }
                 }
             }

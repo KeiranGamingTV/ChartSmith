@@ -63,6 +63,7 @@ private fun lowerBound(notes: List<Note>, tick: Int): Int {
 @Composable
 fun Workspace(vm: EditorViewModel, wide: Boolean, modifier: Modifier) {
     when {
+        vm.isVocals -> PianoRoll(vm, modifier)
         !vm.preview -> ChartGrid(vm, modifier)
         wide -> Row(modifier) {
             ChartGrid(vm, Modifier.weight(1f).fillMaxHeight())
