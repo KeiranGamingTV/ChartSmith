@@ -31,6 +31,7 @@ fun VocalControls(vm: EditorViewModel) {
     val note = vm.vNote
     val phrase = vm.vPhrase
     Toggle("Tone", vm.tonePreview) { vm.tonePreview = !vm.tonePreview }
+    Tool("Fit") { vm.fitRequest++ }
     Tool("Lyrics…") { vm.toolDialog = "lyrics" }
     if (vm.vocalKind != 0) Tool("Auto phrases") { vm.autoPhrases() }
     if (vm.lyricQueue.isNotEmpty()) Tool("Queue ${vm.lyricQueue.size} ✕") { vm.lyricQueue = emptyList() }
