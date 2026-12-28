@@ -93,6 +93,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     var vNote by mutableStateOf<Note?>(null)
     var vPhrase by mutableStateOf<Span?>(null)
     var vTop by mutableIntStateOf(70)
+    var fitRequest by mutableIntStateOf(0)
     var tonePreview by mutableStateOf(true)
     var lyricQueue by mutableStateOf<List<String>>(emptyList())
     private var pendingInstrument: String? = null
@@ -732,6 +733,15 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val key = pendingInstrument ?: return
         toolDialog = null
         convertFormat { chooseInstrument(key) }
+    }
+
+    fun fitVocalRange(rows: Int) {
+        val pitched = track.notes.filter { !Vocals.isPercussion(it) }
+        if (pitched.isEmpty()) return
+        val high = pitched.maxOf { it.lane }
+        val low = pitched.minOf { it.lane }
+        val top = if (high - low + 1 <= rows) high + (rows - (high - low + 1)) / 2 + 1 else high + 1
+        vTop = top.coerceIn(VOCAL_LOW + rows - 1, VOCAL_HIGH)
     }
 
     fun previewPitch(pitch: Int) {
