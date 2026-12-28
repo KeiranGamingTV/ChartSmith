@@ -76,9 +76,12 @@ object Vocals {
         return put(remove(track, note), note.copy(tick = tick.coerceAtLeast(0), lane = lane), res)
     }
 
+    fun nextTick(track: Track, note: Note) =
+        track.notes.filter { !isPercussion(it) && it.tick > note.tick }.minOfOrNull { it.tick }
+
     fun resize(track: Track, note: Note, length: Int, res: Int): Track {
         if (isPercussion(note)) return track
-        val next = track.notes.filter { !isPercussion(it) && it.tick > note.tick }.minOfOrNull { it.tick }
+        val next = nextTick(track, note)
         var value = length.coerceAtLeast(minLength(res))
         if (next != null) value = minOf(value, next - note.tick)
         return track.copy(notes = track.notes.map { if (it == note) it.copy(length = value) else it })
