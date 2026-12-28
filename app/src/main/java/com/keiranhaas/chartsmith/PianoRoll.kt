@@ -25,6 +25,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 
 private val BLACK_KEYS = setOf(1, 3, 6, 8, 10)
 private val TRACK_COLORS = mapOf(
@@ -52,7 +55,7 @@ private class Frame(val width: Float, val height: Float, d: Float) {
     fun pitchAt(y: Float, topPitch: Int) = (topPitch - floor((y - top) / rowHeight).toInt()).coerceIn(VOCAL_LOW, VOCAL_HIGH)
 }
 
-private class Drag(val kind: Int, val note: Note?, val phrase: Span?, val tick: Int, val pitch: Int, val end: Int)
+private class Drag(val kind: Int, val note: Note?, val phrase: Span?, val tick: Int, val pitch: Int, val end: Int, val blocked: Boolean = false)
 
 @Composable
 fun PianoRoll(vm: EditorViewModel, modifier: Modifier) {
@@ -61,12 +64,18 @@ fun PianoRoll(vm: EditorViewModel, modifier: Modifier) {
     val label = remember { TextStyle(color = Color(0xFF9AA3AD), fontSize = 10.sp) }
     val lyric = remember { TextStyle(color = Color(0xFF06121A), fontSize = 12.sp) }
     var drag by remember { mutableStateOf<Drag?>(null) }
+    var area by remember { mutableStateOf(IntSize.Zero) }
+
+    LaunchedEffect(vm.fitRequest, vm.instrument, area) {
+        if (area.height > 0) vm.fitVocalRange(Frame(area.width.toFloat(), area.height.toFloat(), density).rows)
+    }
 
     fun scale() = vm.zoom * density / vm.document.chart.resolution
 
     Canvas(
         modifier
             .clipToBounds()
+            .onSizeChanged { area = it }
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -134,8 +143,10 @@ fun PianoRoll(vm: EditorViewModel, modifier: Modifier) {
                             val p = hitPhrase
                             when {
                                 n != null && !Vocals.isPercussion(n) && hitEdge -> {
-                                    val end = chart.snap(tickAt(pos.x), vm.snap)
-                                    drag = Drag(1, n, null, n.tick, n.lane, end)
+                                    val wanted = chart.snap(tickAt(pos.x), vm.snap)
+                                    val limit = Vocals.nextTick(track, n)
+                                    val end = if (limit != null) minOf(wanted, limit) else wanted
+                                    drag = Drag(1, n, null, n.tick, n.lane, end, limit != null && wanted > limit)
                                 }
                                 n != null -> {
                                     val tick = chart.snap(n.tick + (pos.x - start.x) / k, vm.snap).coerceAtLeast(0)
@@ -164,7 +175,10 @@ fun PianoRoll(vm: EditorViewModel, modifier: Modifier) {
                     if (moved) {
                         if (d != null) when (d.kind) {
                             0 -> d.note?.let { vm.moveVocalNote(it, d.tick, d.pitch) }
-                            1 -> d.note?.let { vm.resizeVocalNote(it, d.end - it.tick) }
+                            1 -> d.note?.let {
+                                vm.resizeVocalNote(it, d.end - it.tick)
+                                if (d.blocked) vm.message = "Another note starts right after this one, so it can't be longer. Notes above or below the view are marked with triangles."
+                            }
                             else -> d.phrase?.let { vm.resizeVocalPhrase(it, d.end) }
                         }
                         return@awaitEachGesture
@@ -313,6 +327,35 @@ fun PianoRoll(vm: EditorViewModel, modifier: Modifier) {
                 if (n == vm.vNote) {
                     drawRoundRect(Color.White, Offset(left, topY), Size(width, height), corner, style = Stroke(2 * density))
                 }
+            }
+        }
+
+        clipRect(f.keys, f.top, size.width, f.bottom) {
+            val lowPitch = topPitch - f.rows + 1
+            val size6 = 6 * density
+            for (n in track.notes) {
+                if (Vocals.isPercussion(n) || n.tick > to || n.tick + n.length < from) continue
+                val above = n.lane > topPitch
+                val below = n.lane < lowPitch
+                if (!above && !below) continue
+                val px = x(n.tick).coerceAtLeast(f.keys + size6)
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    if (above) {
+                        moveTo(px, f.top + 2 * density)
+                        lineTo(px - size6, f.top + 2 * density + size6 * 1.5f)
+                        lineTo(px + size6, f.top + 2 * density + size6 * 1.5f)
+                    } else {
+                        moveTo(px, f.bottom - 2 * density)
+                        lineTo(px - size6, f.bottom - 2 * density - size6 * 1.5f)
+                        lineTo(px + size6, f.bottom - 2 * density - size6 * 1.5f)
+                    }
+                    close()
+                }
+                drawPath(path, accent)
+            }
+            if (current != null && current.kind == 1 && current.blocked && current.note != null) {
+                val limit = Vocals.nextTick(track, current.note)
+                if (limit != null) drawLine(Color(0xFFFF5252), Offset(x(limit), f.top), Offset(x(limit), f.bottom), 2 * density)
             }
         }
 
