@@ -41,6 +41,8 @@ private class Star(val x: Float, val y: Float, val r: Float, val a: Float)
 private val fretColors = listOf(
     Color(0xFF3DDC5A), Color(0xFFFF4B4B), Color(0xFFFFE14B), Color(0xFF4B8DFF), Color(0xFFFF9D2E)
 )
+private val ghlBlackGem = Color(0xFF262626)
+private val ghlWhiteGem = Color(0xFFF2F2F2)
 private val padColors = listOf(Color(0xFFFF4B4B), Color(0xFFFFE14B), Color(0xFF4B8DFF))
 private val starTint = Color(0xFF7FE9FF)
 
@@ -117,8 +119,9 @@ fun Highway(vm: EditorViewModel, modifier: Modifier) {
         val window = 1.5f / vm.highwaySpeed
         val nowT = chart.seconds(vm.cursor.toDouble())
         val drums = vm.isDrums
+        val ghl = vm.isGhl
         val mode = vm.drumMode
-        val lanes = if (drums) (if (mode == DrumMode.FIVE) 5 else 4) else 5
+        val lanes = if (drums) (if (mode == DrumMode.FIVE) 5 else 4) else if (ghl) 3 else 5
         val bottomScale = (h - vanishY) / (strikeY - vanishY)
         val dMin = Lens.depthOf(bottomScale)
 
@@ -126,7 +129,8 @@ fun Highway(vm: EditorViewModel, modifier: Modifier) {
         fun yOf(d: Float) = vanishY + (strikeY - vanishY) * sc(d)
         fun xOf(offset: Float, d: Float) = cx + offset * half * sc(d)
         fun dOf(tick: Int) = ((chart.seconds(tick.toDouble()) - nowT) / window).toFloat()
-        fun laneOffset(note: Note) = Lens.offset(if (drums) note.lane - 1 else note.lane, lanes)
+        fun laneOffset(note: Note) =
+            Lens.offset(if (drums) note.lane - 1 else if (ghl) ghlColumn(note.lane) else note.lane, lanes)
 
         drawRect(Brush.verticalGradient(listOf(Color(0xFF050B1F), Color(0xFF0B2A5B), Color(0xFF1A5C9E))))
         drawCircle(
@@ -184,7 +188,7 @@ fun Highway(vm: EditorViewModel, modifier: Modifier) {
 
         for (i in 0 until lanes) {
             val o = Lens.offset(i, lanes)
-            val color = if (drums) padColor(i + 1, mode) else fretColors[i]
+            val color = if (drums) padColor(i + 1, mode) else if (ghl) ghlWhiteGem else fretColors[i]
             val lw = laneWidth(0f)
             drawOval(
                 color, Offset(xOf(o, 0f) - lw * 0.42f, strikeY - lw * 0.15f), Size(lw * 0.84f, lw * 0.3f),
@@ -206,6 +210,9 @@ fun Highway(vm: EditorViewModel, modifier: Modifier) {
             visible += note
         }
         val playing = vm.playing
+        val placed = if (ghl) track.notes.mapTo(HashSet()) { it.tick to it.lane } else emptySet()
+
+        fun paired(note: Note) = ghl && note.lane != OPEN && (note.tick to ghlPartner(note.lane)) in placed
 
         fun starred(tick: Int) = track.star.any { tick >= it.tick && tick < it.tick + max(it.length, 1) }
 
@@ -214,7 +221,7 @@ fun Highway(vm: EditorViewModel, modifier: Modifier) {
             val d0 = max(dOf(note.tick), 0f)
             val d1 = min(dOf(note.tick + note.length), 1f)
             if (d1 <= d0 || d1 < 0f) return
-            val o = laneOffset(note)
+            val o = laneOffset(note) + if (paired(note)) (if (ghlBlack(note.lane)) -0.25f else 0.25f) / lanes else 0f
             val w0 = laneWidth(d0) * 0.1f
             val w1 = laneWidth(d1) * 0.1f
             val path = Path().apply {
@@ -233,7 +240,7 @@ fun Highway(vm: EditorViewModel, modifier: Modifier) {
             val fade = if (d > 0.9f) ((1f - d) / 0.1f).coerceIn(0f, 1f) else 1f
             val y = yOf(d)
             val star = starred(note.tick)
-            val base = base(note, drums, mode)
+            val base = base(note, drums, mode, ghl)
             val color = (if (star) lerp(base, starTint, 0.55f) else base).copy(alpha = fade)
             val rim = Color.White.copy(alpha = fade)
             val lw = laneWidth(d)
@@ -265,19 +272,24 @@ fun Highway(vm: EditorViewModel, modifier: Modifier) {
                 height *= 0.7f
             }
             val alpha = if (ghost) 0.55f else 1f
-            oval(x, y, width, height, color.copy(alpha = color.alpha * alpha), rim.copy(alpha = rim.alpha * alpha), 2f * dp * max(sc(d), 0.6f))
+            val lift = if (paired(note)) (if (ghlBlack(note.lane)) 1f else -1f) * height * 0.55f else 0f
+            val gy = y + lift
+            val gemRim = if (ghl && !ghlBlack(note.lane)) Color(0xFF6B7480).copy(alpha = fade) else rim
+            oval(x, gy, width, height, color.copy(alpha = color.alpha * alpha), gemRim.copy(alpha = gemRim.alpha * alpha), 2f * dp * max(sc(d), 0.6f))
             if (cymbal) {
                 drawLine(rim, Offset(x - width * 0.3f, y), Offset(x + width * 0.3f, y), 1.5f * dp)
             }
             if (!drums) {
                 val hopo = note.tick in hopos
                 val tap = note.tick in track.taps
-                if (tap) oval(x, y, width * 0.5f, height * 0.5f, Color.Black.copy(alpha = fade), null, 0f)
-                else if (hopo) oval(x, y, width * 0.5f, height * 0.5f, Color.White.copy(alpha = fade), null, 0f)
+                val tapColor = if (ghl) Color(0xFF4B8DFF) else Color.Black
+                val hopoColor = if (ghl) Color(0xFF8F99A8) else Color.White
+                if (tap) oval(x, gy, width * 0.5f, height * 0.5f, tapColor.copy(alpha = fade), null, 0f)
+                else if (hopo) oval(x, gy, width * 0.5f, height * 0.5f, hopoColor.copy(alpha = fade), null, 0f)
             }
         }
 
-        for (note in visible.asReversed()) tail(note, base(note, drums, mode))
+        for (note in visible.asReversed()) tail(note, base(note, drums, mode, ghl))
         if (drums) {
             for (note in visible.asReversed()) if (note.lane == 0 || note.lane == KICK2) body(note)
             for (note in visible.asReversed()) if (note.lane in 1..5) body(note)
@@ -298,7 +310,7 @@ fun Highway(vm: EditorViewModel, modifier: Modifier) {
                 } else {
                     val lw = laneWidth(0f)
                     val x = xOf(laneOffset(note), 0f)
-                    val color = base(note, drums, mode)
+                    val color = base(note, drums, mode, ghl)
                     drawOval(
                         color.copy(alpha = 0.85f * glow), Offset(x - lw * 0.6f, strikeY - lw * 0.28f), Size(lw * 1.2f, lw * 0.56f)
                     )
@@ -352,10 +364,11 @@ fun Highway(vm: EditorViewModel, modifier: Modifier) {
     }
 }
 
-private fun base(note: Note, drums: Boolean, mode: DrumMode): Color = when {
+private fun base(note: Note, drums: Boolean, mode: DrumMode, ghl: Boolean): Color = when {
     drums && note.lane == 0 -> Color(0xFFFF9D2E)
     drums && note.lane == KICK2 -> Color(0xFFFFC27A)
     drums -> padColor(note.lane, mode)
     note.lane == OPEN -> Color(0xFFB26BFF)
+    ghl -> if (ghlBlack(note.lane)) ghlBlackGem else ghlWhiteGem
     else -> fretColors[note.lane]
 }
