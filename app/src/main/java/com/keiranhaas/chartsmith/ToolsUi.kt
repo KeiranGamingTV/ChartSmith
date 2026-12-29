@@ -201,7 +201,8 @@ private fun StatsDialog(vm: EditorViewModel, onClose: () -> Unit) {
     val chart = vm.document.chart
     val track = vm.track
     val drums = vm.isDrums
-    val stats = remember(vm.document, vm.trackName) { Stats.of(chart, track, drums, vm.hopoThreshold) }
+    val ghl = vm.isGhl
+    val stats = remember(vm.document, vm.trackName) { Stats.of(chart, track, drums, vm.hopoThreshold, ghl) }
     val perSecond = remember(vm.document, vm.trackName) { Stats.perSecond(chart, track) }
     val name = "${INSTRUMENTS[vm.instrument] ?: vm.instrument} ${vm.difficulty}"
     fun time(seconds: Double) = "%d:%04.1f".format((seconds / 60).toInt(), seconds % 60)
@@ -224,6 +225,7 @@ private fun StatsDialog(vm: EditorViewModel, onClose: () -> Unit) {
                             add("Accents / ghosts" to "${stats.accents} / ${stats.ghosts}")
                         } else {
                             add("HOPOs / taps / opens" to "${stats.hopos} / ${stats.taps} / ${stats.opens}")
+                            if (ghl) add("Barres (black + white)" to "${stats.barres}")
                         }
                         add("Star power / solos" to "${stats.star} / ${stats.solos}")
                         add("Chart length" to time(stats.seconds))
@@ -246,7 +248,7 @@ private fun StatsDialog(vm: EditorViewModel, onClose: () -> Unit) {
                     DIFFICULTIES.reversed().forEach { level ->
                         val other = chart.tracks[level + vm.instrument] ?: return@forEach
                         if (other.notes.isEmpty()) return@forEach
-                        val s = Stats.of(chart, other, drums, vm.hopoThreshold)
+                        val s = Stats.of(chart, other, drums, vm.hopoThreshold, ghl)
                         Row(Modifier.fillMaxWidth()) {
                             Text(level, Modifier.weight(1f))
                             Text("${s.hits} hits, %.1f avg, %.0f peak".format(s.average, s.peak))
