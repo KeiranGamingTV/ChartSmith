@@ -15,7 +15,7 @@ enum class DrumMode { FOUR, PRO, FIVE }
 val DIFFICULTIES = listOf("Easy", "Medium", "Hard", "Expert")
 val INSTRUMENTS = linkedMapOf(
     "Single" to "Guitar",
-    "GHL" to "6-Fret Guitar",
+    GHL to "6-Fret Guitar",
     "DoubleBass" to "Bass",
     "DoubleRhythm" to "Rhythm",
     "DoubleGuitar" to "Co-op",
