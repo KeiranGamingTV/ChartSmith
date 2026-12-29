@@ -17,6 +17,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,11 +35,15 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.max
 
 @Composable
-fun MoreMenu(vm: EditorViewModel) {
+fun MoreMenu(vm: EditorViewModel, onInfo: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        Tool("More ▾") { open = true }
+        IconBtn(AppIcons.More, "More options") { open = true }
         DropdownMenu(open, { open = false }) {
+            DropdownMenuItem({ Text("Song info…") }, {
+                open = false
+                onInfo()
+            })
             if (!vm.isVocals) {
                 DropdownMenuItem({ Text(if (vm.preview) "Hide highway preview" else "Highway preview") }, {
                     open = false
@@ -59,7 +64,11 @@ fun MoreMenu(vm: EditorViewModel) {
                     vm.toolDialog = "stats"
                 })
             }
-        }
+            HorizontalDivider()
+            DropdownMenuItem({ Text("Restore original") }, {
+                open = false
+                vm.restoreOriginal()
+            })
     }
 }
 
