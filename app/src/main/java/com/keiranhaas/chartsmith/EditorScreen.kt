@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +22,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -46,7 +48,6 @@ import androidx.compose.ui.platform.LocalView
 @Composable
 fun EditorScreen(vm: EditorViewModel) {
     var showInfo by rememberSaveable { mutableStateOf(false) }
-    var leaving by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(vm.document, vm.recovery) {
         delay(1500)
@@ -76,49 +77,30 @@ fun EditorScreen(vm: EditorViewModel) {
     }
 
     fun back() {
-        if (vm.dirty) leaving = true else vm.close()
+        if (vm.busy) return
+        if (vm.dirty) vm.save { vm.close() } else vm.close()
     }
-    BackHandler { back() }
+    BackHandler {
+        when {
+            vm.reduce != null -> vm.cancelReduce()
+            vm.selection != null -> vm.clearSelection()
+            vm.selectMode || vm.syncMode -> {
+                vm.selectMode = false
+                vm.syncMode = false
+            }
+            else -> back()
+        }
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 700.dp
         Column {
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Tool("Back") { back() }
-                Tool("Save", vm.dirty) { vm.save() }
-                Tool("Undo", vm.canUndo) { vm.undo() }
-                Tool("Redo", vm.canRedo) { vm.redo() }
-                Tool("Info") { showInfo = true }
-                Tool("Original") { vm.restoreOriginal() }
-                Text(
-                    (if (vm.dirty) "• " else "") + vm.document.meta["Name"].orEmpty().ifEmpty { vm.song?.name.orEmpty() },
-                    Modifier.padding(horizontal = 8.dp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (wide) {
-                Row(Modifier.weight(1f)) {
-                    Column(Modifier.width(240.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
-                        Controls(vm)
-                        ReducePanel(vm)
-                        Transport(vm)
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Workspace(vm, true, Modifier.weight(1f).fillMaxWidth())
-                        Position(vm)
-                    }
-                }
-            } else {
-                Controls(vm)
-                ReducePanel(vm)
-                Workspace(vm, false, Modifier.weight(1f).fillMaxWidth())
-                Position(vm)
-                Transport(vm)
-            }
+            TopBar(vm, { back() }) { showInfo = true }
+            Controls(vm)
+            ReducePanel(vm)
+            Workspace(vm, wide, Modifier.weight(1f).fillMaxWidth())
+            Position(vm)
+            Transport(vm)
         }
     }
 
@@ -135,27 +117,23 @@ fun EditorScreen(vm: EditorViewModel) {
             dismissButton = { TextButton({ vm.recover(false) }) { Text("Discard") } }
         )
     }
+}
 
-    if (leaving) {
-        AlertDialog(
-            onDismissRequest = { leaving = false },
-            title = { Text("Unsaved changes") },
-            confirmButton = {
-                TextButton({
-                    leaving = false
-                    vm.save { vm.close() }
-                }) { Text("Save") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton({ leaving = false }) { Text("Cancel") }
-                    TextButton({
-                        leaving = false
-                        vm.discard()
-                    }) { Text("Discard") }
-                }
-            }
+@Composable
+private fun TopBar(vm: EditorViewModel, onBack: () -> Unit, onInfo: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconBtn(AppIcons.Back, "Back", onClick = onBack)
+        Text(
+            (if (vm.dirty) "• " else "") + vm.document.meta["Name"].orEmpty().ifEmpty { vm.song?.name.orEmpty() },
+            Modifier.weight(1f).padding(horizontal = 4.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.titleMedium
         )
+        IconBtn(AppIcons.Undo, "Undo", vm.canUndo) { vm.undo() }
+        IconBtn(AppIcons.Redo, "Redo", vm.canRedo) { vm.redo() }
+        IconBtn(AppIcons.Save, "Save", vm.dirty) { vm.save() }
+        MoreMenu(vm, onInfo)
     }
 }
 
@@ -191,81 +169,86 @@ fun <T> Picker(value: T, options: List<T>, label: (T) -> String, onPick: (T) -> 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Controls(vm: EditorViewModel) {
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        Picker(vm.instrument, INSTRUMENTS.keys.toList() + VOCAL_KEYS, { instrumentLabel(it) }) {
-            vm.chooseInstrument(it)
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Picker(vm.instrument, INSTRUMENTS.keys.toList() + VOCAL_KEYS, { instrumentLabel(it) }) {
+                vm.chooseInstrument(it)
+            }
+            if (!vm.isVocals) {
+                Picker(vm.difficulty, DIFFICULTIES, { it }) {
+                    vm.difficulty = it
+                    vm.clearSelection()
+                }
+            }
+            Picker(vm.snap, SNAPS, { "1/$it" }) { vm.snap = it }
+            Spacer(Modifier.weight(1f))
+            IconBtn(AppIcons.ZoomOut, "Zoom out", vm.zoom > 32f) { vm.zoom /= 1.33f }
+            IconBtn(AppIcons.ZoomIn, "Zoom in", vm.zoom < 400f) { vm.zoom *= 1.33f }
         }
         if (vm.isVocals) {
-            Picker(vm.snap, SNAPS, { "1/$it" }) { vm.snap = it }
-            Tool("Zoom −", vm.zoom > 32f) { vm.zoom /= 1.33f }
-            Tool("Zoom +", vm.zoom < 400f) { vm.zoom *= 1.33f }
-            MoreMenu(vm)
-            VocalControls(vm)
-            return@FlowRow
+            FlowRow(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) { VocalControls(vm) }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val mode = if (vm.selectMode) "Select" else if (vm.syncMode) "Sync" else "Place"
+                Segmented(listOf("Place", "Select", "Sync"), mode, { it }) {
+                    vm.selectMode = it == "Select"
+                    vm.syncMode = it == "Sync"
+                    vm.clearSelection()
+                }
+                if (vm.canPaste) Tool("Paste") { vm.paste() }
+            }
+            if (vm.selectMode || (!vm.syncMode && (vm.isDrums || vm.isGhl))) {
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) { ModeTools(vm) }
+            }
         }
-        Picker(vm.difficulty, DIFFICULTIES, { it }) {
-            vm.difficulty = it
-            vm.clearSelection()
-        }
-        Picker(vm.snap, SNAPS, { "1/$it" }) { vm.snap = it }
-        Toggle("Place", !vm.selectMode && !vm.syncMode) {
-            vm.selectMode = false
-            vm.syncMode = false
-            vm.clearSelection()
-        }
-        Toggle("Select", vm.selectMode) {
-            vm.selectMode = true
-            vm.syncMode = false
-        }
-        Toggle("Sync", vm.syncMode) {
-            vm.syncMode = true
-            vm.selectMode = false
-            vm.clearSelection()
-        }
-        Tool("Zoom −", vm.zoom > 32f) { vm.zoom /= 1.33f }
-        Tool("Zoom +", vm.zoom < 400f) { vm.zoom *= 1.33f }
-        Tool("Paste", vm.canPaste) { vm.paste() }
-        if (vm.preview) {
-            Tool("Speed −", vm.highwaySpeed > 0.5f) { vm.highwaySpeed = (vm.highwaySpeed - 0.25f).coerceAtLeast(0.5f) }
-            Tool("Speed +", vm.highwaySpeed < 3f) { vm.highwaySpeed = (vm.highwaySpeed + 0.25f).coerceAtMost(3f) }
-        }
-        MoreMenu(vm)
+    }
+}
 
-        if (vm.isDrums && !vm.selectMode && !vm.syncMode) {
-            if (vm.drumMode == DrumMode.PRO) {
-                Toggle("Cymbal", vm.placeFlags and CYMBAL != 0) { vm.placeFlags = vm.placeFlags xor CYMBAL }
-            }
-            Toggle("Accent", vm.placeFlags and ACCENT != 0) {
-                vm.placeFlags = (vm.placeFlags xor ACCENT) and GHOST.inv()
-            }
-            Toggle("Ghost", vm.placeFlags and GHOST != 0) {
-                vm.placeFlags = (vm.placeFlags xor GHOST) and ACCENT.inv()
-            }
-            if (vm.difficulty == "Expert") Toggle("2x kick", vm.twoKick) { vm.twoKick = !vm.twoKick }
+@Composable
+private fun ModeTools(vm: EditorViewModel) {
+    if (vm.selectMode) {
+        val has = vm.selection != null
+        Tool("Copy", has) { vm.copy() }
+        Tool("Cut", has) { vm.cut() }
+        Tool("Delete", has) { vm.delete() }
+        if (vm.isDrums) {
+            if (vm.drumMode == DrumMode.PRO) Tool("Cymbal", has) { vm.toggleFlag(CYMBAL) }
+            Tool("Accent", has) { vm.toggleFlag(ACCENT) }
+            Tool("Ghost", has) { vm.toggleFlag(GHOST) }
+        } else {
+            Tool("HOPO", has) { vm.toggleHopo() }
+            Tool("Tap", has) { vm.toggleTap() }
         }
-
-        if (vm.isGhl && !vm.selectMode && !vm.syncMode) {
-            Toggle("Black", vm.ghlPlace == 0) { vm.ghlPlace = 0 }
-            Toggle("White", vm.ghlPlace == 1) { vm.ghlPlace = 1 }
-            Toggle("Both", vm.ghlPlace == 2) { vm.ghlPlace = 2 }
+        Tool("Star", has) { vm.toggleStar() }
+        Tool("Solo", has) { vm.toggleSolo() }
+        return
+    }
+    if (vm.isDrums) {
+        if (vm.drumMode == DrumMode.PRO) {
+            Toggle("Cymbal", vm.placeFlags and CYMBAL != 0) { vm.placeFlags = vm.placeFlags xor CYMBAL }
         }
-
-        if (vm.selectMode) {
-            val has = vm.selection != null
-            Tool("Copy", has) { vm.copy() }
-            Tool("Cut", has) { vm.cut() }
-            Tool("Delete", has) { vm.delete() }
-            if (vm.isDrums) {
-                if (vm.drumMode == DrumMode.PRO) Tool("Cymbal", has) { vm.toggleFlag(CYMBAL) }
-                Tool("Accent", has) { vm.toggleFlag(ACCENT) }
-                Tool("Ghost", has) { vm.toggleFlag(GHOST) }
-            } else {
-                Tool("HOPO", has) { vm.toggleHopo() }
-                Tool("Tap", has) { vm.toggleTap() }
-            }
-            Tool("Star", has) { vm.toggleStar() }
-            Tool("Solo", has) { vm.toggleSolo() }
+        Toggle("Accent", vm.placeFlags and ACCENT != 0) {
+            vm.placeFlags = (vm.placeFlags xor ACCENT) and GHOST.inv()
         }
+        Toggle("Ghost", vm.placeFlags and GHOST != 0) {
+            vm.placeFlags = (vm.placeFlags xor GHOST) and ACCENT.inv()
+        }
+        if (vm.difficulty == "Expert") Toggle("2x kick", vm.twoKick) { vm.twoKick = !vm.twoKick }
+    }
+    if (vm.isGhl) {
+        Toggle("Black", vm.ghlPlace == 0) { vm.ghlPlace = 0 }
+        Toggle("White", vm.ghlPlace == 1) { vm.ghlPlace = 1 }
+        Toggle("Both", vm.ghlPlace == 2) { vm.ghlPlace = 2 }
     }
 }
 
