@@ -9,7 +9,7 @@ data class MidiExtra(val order: List<String>, val raw: Map<String, RawTrack>)
 
 val MIDI_NAMES = linkedMapOf(
     "Single" to "PART GUITAR",
-    "GHL" to "PART GUITAR GHL",
+    GHL to "PART GUITAR GHL",
     "DoubleBass" to "PART BASS",
     "DoubleRhythm" to "PART RHYTHM",
     "DoubleGuitar" to "PART GUITAR COOP",
