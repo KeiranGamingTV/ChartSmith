@@ -169,6 +169,15 @@ class Library(private val context: Context) {
         return dir
     }
 
+    fun rename(dir: File, name: String): File {
+        val base = safeName(name)
+        if (base == dir.name) return dir
+        val target = File(root, base)
+        if (target.exists() && !target.name.equals(dir.name, true)) throw IOException("A song named \"$base\" already exists")
+        if (!dir.renameTo(target)) throw IOException("Could not rename the song")
+        return target
+    }
+
     fun import(uri: Uri) {
         val source = DocumentFile.fromTreeUri(context, uri) ?: throw IOException("Folder unavailable")
         val files = source.listFiles().filter { it.isFile }
@@ -390,6 +399,11 @@ class Safety(context: Context) {
         for (file in listOf(CHART_FILE, MID_FILE, INI_FILE)) {
             if (target.read(file) == null) song.read(file)?.let { target.write(file, it) }
         }
+    }
+
+    fun move(from: SongDir, to: SongDir) {
+        File(drafts, id(from.key)).renameTo(File(drafts, id(to.key)))
+        File(backups, id(from.key)).renameTo(File(backups, id(to.key)))
     }
 
     fun clearDraft(song: SongDir) {
