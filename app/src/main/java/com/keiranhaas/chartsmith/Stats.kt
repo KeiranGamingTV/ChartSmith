@@ -20,11 +20,12 @@ data class TrackStats(
     val cymbals: Int,
     val toms: Int,
     val accents: Int,
-    val ghosts: Int
+    val ghosts: Int,
+    val barres: Int = 0
 )
 
 object Stats {
-    fun of(chart: Chart, track: Track, drums: Boolean, hopoThreshold: Int): TrackStats {
+    fun of(chart: Chart, track: Track, drums: Boolean, hopoThreshold: Int, ghl: Boolean = false): TrackStats {
         val ticks = track.notes.map { it.tick }.distinct()
         val times = ticks.map { chart.seconds(it.toDouble()) }
         val span = if (times.size > 1) times.last() - times.first() else 0.0
@@ -57,7 +58,11 @@ object Stats {
             cymbals = track.notes.count { it.flags and CYMBAL != 0 },
             toms = if (drums) track.notes.count { it.lane in 2..4 && it.flags and CYMBAL == 0 } else 0,
             accents = track.notes.count { it.flags and ACCENT != 0 },
-            ghosts = track.notes.count { it.flags and GHOST != 0 }
+            ghosts = track.notes.count { it.flags and GHOST != 0 },
+            barres = if (ghl) groups.count { (_, g) ->
+                val lanes = g.map { it.lane }.toSet()
+                (0..2).any { c -> ghlLanes(c).all { it in lanes } }
+            } else 0
         )
     }
 
