@@ -65,6 +65,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private var anchor: Int? = null
     private var clipboard by mutableStateOf<Pair<Track, Int>?>(null)
     private var clipDrums = false
+    private var clipGhl = false
 
     private val undoStack = ArrayDeque<Document>()
     private val redoStack = ArrayDeque<Document>()
@@ -88,6 +89,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     var placeFlags by mutableIntStateOf(0)
     var twoKick by mutableStateOf(false)
     val isDrums get() = instrument == "Drums"
+    val isGhl get() = instrument == GHL
+    var ghlPlace by mutableIntStateOf(0)
     val isVocals get() = instrument in VOCAL_KEYS
     val vocalKind get() = phraseKind(instrument)
     var vNote by mutableStateOf<Note?>(null)
@@ -658,6 +661,19 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         return flags
     }
 
+    fun ghlPlaced(column: Int): List<Int> {
+        val (black, white) = ghlLanes(column)
+        return when (ghlPlace) {
+            0 -> listOf(black)
+            1 -> listOf(white)
+            else -> listOf(black, white)
+        }
+    }
+
+    fun toggleLanes(tick: Int, lanes: List<Int>) = editTrack { it.toggleLanes(tick, lanes) }
+
+    fun sustainColumn(column: Int, tick: Int) = editTrack { it.sustainColumn(ghlLanes(column), tick) }
+
     fun toggleFlag(flag: Int) {
         val range = selection ?: return
         editTrack { it.toggleFlag(range, flag) }
@@ -884,6 +900,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun copy() {
         val range = selection ?: return
         clipDrums = isDrums
+        clipGhl = isGhl
         clipboard = track.extract(range) to (range.last - range.first + step)
         message = "Copied"
     }
@@ -898,6 +915,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val drums = clipDrums
         if (drums != isDrums) {
             message = "Drum parts and fretted parts can't be pasted into each other."
+            return
+        }
+        if (clipGhl != isGhl) {
+            message = "6-fret parts and 5-fret parts can't be pasted into each other."
             return
         }
         val at = document.chart.snap(cursor, snap)
