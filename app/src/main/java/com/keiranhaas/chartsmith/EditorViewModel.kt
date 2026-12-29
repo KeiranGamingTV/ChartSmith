@@ -516,6 +516,15 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         message = "Song exported"
     }
 
+    fun renameSong(dir: File, name: String) {
+        if (name.isBlank()) return
+        runCatching {
+            val target = library.rename(dir, name)
+            if (target != dir) safety.move(LocalDir(dir), LocalDir(target))
+            libraryVersion++
+        }.onFailure { message = it.message ?: "Could not rename" }
+    }
+
     fun deleteSong(dir: File) {
         safety.clearDraft(LocalDir(dir))
         dir.deleteRecursively()
