@@ -7,18 +7,37 @@ const val KICK2 = 6
 const val CYMBAL = 1
 const val ACCENT = 2
 const val GHOST = 4
+const val GHL_B3 = 8
+const val GHL = "GHLGuitar"
 
 enum class DrumMode { FOUR, PRO, FIVE }
 
 val DIFFICULTIES = listOf("Easy", "Medium", "Hard", "Expert")
 val INSTRUMENTS = linkedMapOf(
     "Single" to "Guitar",
+    "GHL" to "6-Fret Guitar",
     "DoubleBass" to "Bass",
     "DoubleRhythm" to "Rhythm",
     "DoubleGuitar" to "Co-op",
     "Keyboard" to "Keys",
     "Drums" to "Drums"
 )
+
+private val GHL_BLACK = listOf(3, 4, GHL_B3)
+
+fun ghlBlack(lane: Int) = lane in GHL_BLACK
+
+fun ghlColumn(lane: Int) = when (lane) {
+    0, 3 -> 0
+    1, 4 -> 1
+    2, GHL_B3 -> 2
+    else -> -1
+}
+
+fun ghlLanes(column: Int) = listOf(GHL_BLACK[column], column)
+
+fun ghlPartner(lane: Int) = ghlLanes(ghlColumn(lane)).first { it != lane }
+
 private val EDITABLE = DIFFICULTIES.flatMap { d -> INSTRUMENTS.keys.map { d + it } }.toSet()
 
 data class Entry(val key: String, val value: String)
@@ -49,6 +68,20 @@ data class Track(
         if (notes.any { it.tick == tick && it.lane == lane }) return removeNote(tick, lane)
         val kept = notes.filterNot { it.tick == tick && (lane == OPEN || it.lane == OPEN) }
         return copy(notes = kept + Note(tick, lane, 0, flags)).cleaned()
+    }
+
+    fun toggleLanes(tick: Int, lanes: List<Int>): Track {
+        val have = lanes.filter { lane -> notes.any { it.tick == tick && it.lane == lane } }
+        if (have.size == lanes.size) return copy(notes = notes.filterNot { it.tick == tick && it.lane in lanes }).cleaned()
+        val kept = notes.filterNot { it.tick == tick && it.lane == OPEN }
+        return copy(notes = kept + lanes.filter { it !in have }.map { Note(tick, it) }).cleaned()
+    }
+
+    fun sustainColumn(lanes: List<Int>, end: Int): Track {
+        val tick = notes.filter { it.lane in lanes && it.tick <= end }.maxOfOrNull { it.tick } ?: return this
+        val next = notes.filter { it.lane in lanes && it.tick > tick }.minOfOrNull { it.tick }
+        val length = minOf(end, next ?: end) - tick
+        return copy(notes = notes.map { if (it.tick == tick && it.lane in lanes) it.copy(length = length) else it })
     }
 
     fun toggleFlag(range: IntRange, flag: Int): Track {
@@ -196,7 +229,7 @@ data class Track(
             return Track(notes.values.toList(), emptySet(), emptySet(), star, solos, other).cleaned()
         }
 
-        fun parse(entries: List<Entry>): Track {
+        fun parse(entries: List<Entry>, ghl: Boolean = false): Track {
             val notes = LinkedHashMap<Pair<Int, Int>, Note>()
             val forced = HashSet<Int>()
             val taps = HashSet<Int>()
@@ -211,7 +244,7 @@ data class Track(
                 val length = parts.getOrNull(2)?.toIntOrNull() ?: 0
                 when {
                     tick == null -> other += entry
-                    parts[0] == "N" && number != null && (number in 0..4 || number == OPEN) ->
+                    parts[0] == "N" && number != null && (number in 0..4 || number == OPEN || (ghl && number == GHL_B3)) ->
                         notes[tick to number] = Note(tick, number, length)
                     parts[0] == "N" && number == 5 -> forced += tick
                     parts[0] == "N" && number == 6 -> taps += tick
@@ -436,7 +469,10 @@ data class Chart(
             }
             require("Song" in sections) { "This is not a valid .chart file." }
             val tracks = sections.filterKeys { it in EDITABLE }
-                .mapValues { if (it.key.endsWith("Drums")) Track.parseDrums(it.value) else Track.parse(it.value) }
+                .mapValues {
+                    if (it.key.endsWith("Drums")) Track.parseDrums(it.value)
+                    else Track.parse(it.value, it.key.endsWith(GHL))
+                }
             return Chart(sections, tracks)
         }
 
