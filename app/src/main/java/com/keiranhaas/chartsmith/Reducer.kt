@@ -19,6 +19,8 @@ data class ReduceSession(
 object Reducer {
     private val ORDER = listOf("Easy", "Medium", "Hard", "Expert")
 
+    private const val GHL_LANE_B1 = 3
+
     private class FretRule(val gap: Double, val maxLane: Int, val chord: Int, val open: Boolean)
     private class DrumRule(val padGap: Double, val kickGap: Double, val maxPad: Int, val pads: Int, val ghosts: Boolean)
 
@@ -27,6 +29,14 @@ object Reducer {
         "Medium" to FretRule(0.5, 3, 2, true),
         "Easy" to FretRule(0.75, 2, 1, false)
     )
+    private class GhlRule(val gap: Double, val chord: Int, val open: Boolean, val black: Boolean)
+
+    private val GHL_RULES = mapOf(
+        "Hard" to GhlRule(0.33, 2, true, false),
+        "Medium" to GhlRule(0.5, 1, true, false),
+        "Easy" to GhlRule(0.75, 1, false, true)
+    )
+
     private val DRUM = mapOf(
         "Hard" to DrumRule(0.33, 0.5, 5, 2, true),
         "Medium" to DrumRule(0.5, 0.75, 4, 2, false),
@@ -46,7 +56,11 @@ object Reducer {
         var from = source
         for (level in targetsBelow(source)) {
             if (level !in targets) continue
-            val next = if (drums) drumStep(current, level, mode, res) else fretStep(current, level, res)
+            val next = when {
+                drums -> drumStep(current, level, mode, res)
+                instrument == GHL -> ghlStep(current, level, res)
+                else -> fretStep(current, level, res)
+            }
             val kept = next.notes.mapTo(HashSet()) { it.tick }
             tracks[level] = next
             removed[level] = original.notes.filter { it.tick !in kept }
@@ -111,6 +125,30 @@ object Reducer {
                 rule.chord == 1 -> listOf(merged.last())
                 rule.chord == 2 -> listOf(merged.first(), merged.last())
                 else -> listOf(merged.first(), merged[merged.size / 2], merged.last()).distinctBy { it.lane }
+            }
+        }
+        val keep = thin(mapped.keys.sorted(), (rule.gap * res * 0.95).toInt(), res).sorted()
+        val notes = capSustains(keep.flatMap { mapped.getValue(it) }, res, true)
+        return Track(notes = notes, star = track.star, solos = track.solos)
+    }
+
+    private fun ghlStep(track: Track, level: String, res: Int): Track {
+        val rule = GHL_RULES.getValue(level)
+        fun order(lane: Int) = ghlColumn(lane) * 2 + if (ghlBlack(lane)) 0 else 1
+        val mapped = HashMap<Int, List<Note>>()
+        for ((tick, chord) in track.notes.groupBy { it.tick }) {
+            val open = chord.filter { it.lane == OPEN }
+            if (open.isNotEmpty()) {
+                mapped[tick] = listOf(Note(tick, if (rule.open) OPEN else GHL_LANE_B1, open.maxOf { it.length }))
+                continue
+            }
+            val merged = chord.groupBy { if (rule.black) ghlLanes(ghlColumn(it.lane))[0] else it.lane }
+                .map { (lane, list) -> Note(tick, lane, list.maxOf { it.length }) }
+                .sortedBy { order(it.lane) }
+            mapped[tick] = when {
+                merged.size <= rule.chord -> merged
+                rule.chord == 1 -> listOf(merged.last())
+                else -> listOf(merged.first(), merged.last())
             }
         }
         val keep = thin(mapped.keys.sorted(), (rule.gap * res * 0.95).toInt(), res).sorted()
