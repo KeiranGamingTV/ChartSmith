@@ -33,8 +33,9 @@ object Checker {
             }
             val diff = DIFFICULTIES.firstOrNull { name.startsWith(it) } ?: continue
             val drums = name.removePrefix(diff) == "Drums"
+            val ghl = name.removePrefix(diff) == GHL
             if (track.notes.isEmpty()) continue
-            if (drums) drumChecks(name, diff, track, mode, out) else fretChecks(name, diff, track, res, out)
+            if (drums) drumChecks(name, diff, track, mode, out) else fretChecks(name, diff, track, res, ghl, out)
             commonChecks(chart, name, track, res, audioEnd, out)
         }
 
@@ -83,14 +84,14 @@ object Checker {
         }
     }
 
-    private fun fretChecks(name: String, diff: String, track: Track, res: Int, out: MutableList<Issue>) {
+    private fun fretChecks(name: String, diff: String, track: Track, res: Int, ghl: Boolean, out: MutableList<Issue>) {
         val byLane = track.notes.groupBy { it.lane }
         for ((lane, list) in byLane) {
             val sorted = list.sortedBy { it.tick }
             sorted.forEachIndexed { i, n ->
                 val next = sorted.getOrNull(i + 1)
                 if (n.length > 0 && next != null && next.tick < n.tick + n.length) {
-                    out += Issue(Level.ERROR, name, n.tick, "Sustain runs into the next ${laneName(lane)} note.")
+                    out += Issue(Level.ERROR, name, n.tick, "Sustain runs into the next ${laneName(lane, ghl)} note.")
                 }
             }
         }
@@ -100,7 +101,9 @@ object Checker {
             }
             if (diff == "Easy" && chord.size > 1) out += Issue(Level.INFO, name, tick, "Chord on Easy.")
         }
-        val high = track.notes.filter { (diff == "Easy" && it.lane in 3..4) || (diff == "Medium" && it.lane == 4) }
+        val high = if (ghl) emptyList() else track.notes.filter {
+            (diff == "Easy" && it.lane in 3..4) || (diff == "Medium" && it.lane == 4)
+        }
         high.firstOrNull()?.let {
             val colors = if (diff == "Easy") "Blue and orange" else "Orange"
             out += Issue(Level.INFO, name, it.tick, "$colors notes on $diff (${high.size} in total).")
@@ -184,7 +187,15 @@ object Checker {
         }
     }
 
-    private fun laneName(lane: Int) = when (lane) {
+    private fun laneName(lane: Int, ghl: Boolean) = if (ghl) when (lane) {
+        OPEN -> "open"
+        0 -> "white 1"
+        1 -> "white 2"
+        2 -> "white 3"
+        3 -> "black 1"
+        4 -> "black 2"
+        else -> "black 3"
+    } else when (lane) {
         OPEN -> "open"
         0 -> "green"
         1 -> "red"
