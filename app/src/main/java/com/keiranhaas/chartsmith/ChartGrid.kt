@@ -27,6 +27,10 @@ private val laneColors = listOf(
     Color(0xFF3DDC5A), Color(0xFFFF4B4B), Color(0xFFFFE14B), Color(0xFF4B8DFF), Color(0xFFFF9D2E)
 )
 private val openColor = Color(0xFFB26BFF)
+private val ghlBlackColor = Color(0xFF2B2B2B)
+private val ghlWhiteColor = Color(0xFFF2F2F2)
+private val ghlHopoDot = Color(0xFF8F99A8)
+private val ghlTapDot = Color(0xFF4B8DFF)
 private val kickColor = Color(0xFFFF9D2E)
 private val kick2Color = Color(0xFFFFC27A)
 private val drumColors = listOf(kickColor, Color(0xFFFF4B4B), Color(0xFFFFE14B), Color(0xFF4B8DFF))
@@ -64,7 +68,8 @@ fun ChartGrid(vm: EditorViewModel, modifier: Modifier) {
                     if (vm.reduce != null) return
                     val ruler = 48.dp.toPx()
                     val drums = vm.isDrums
-                    val cols = if (drums && vm.drumMode != DrumMode.FIVE) 5 else 6
+                    val ghl = vm.isGhl
+                    val cols = if (drums && vm.drumMode != DrumMode.FIVE) 5 else if (ghl) 4 else 6
                     val width = (size.width - ruler) / cols
                     val strike = size.height * STRIKE
                     val raw = vm.cursor + (strike - position.y) / pxPerTick()
@@ -77,8 +82,18 @@ fun ChartGrid(vm: EditorViewModel, modifier: Modifier) {
                         vm.select(tick)
                         return
                     }
-                    if (position.x < ruler) return
-                    val column = ((position.x - ruler) / width).toInt().coerceIn(0, cols - 1)
+                    if (ghl && column > 0) {
+                        val fret = column - 1
+                        val pool = if (long) ghlLanes(fret) else vm.ghlPlaced(fret)
+                        val near = vm.track.notes.filter { it.lane in pool }
+                            .minByOrNull { abs(it.tick - raw) }
+                            ?.takeIf { abs(it.tick - raw) * pxPerTick() < 12.dp.toPx() }
+                        when {
+                            long -> vm.sustainColumn(fret, near?.tick ?: tick)
+                            else -> vm.toggleLanes(near?.tick ?: tick, pool)
+                        }
+                        return
+                    }
                     val lane = when {
                         !drums -> laneOf(column)
                         column == 0 && vm.twoKick && vm.difficulty == "Expert" -> KICK2
@@ -106,8 +121,9 @@ fun ChartGrid(vm: EditorViewModel, modifier: Modifier) {
         val track = vm.shownTrack
         val ruler = 48.dp.toPx()
         val drums = vm.isDrums
+        val ghl = vm.isGhl
         val mode = vm.drumMode
-        val cols = if (drums && mode != DrumMode.FIVE) 5 else 6
+        val cols = if (drums && mode != DrumMode.FIVE) 5 else if (ghl) 4 else 6
         val width = (size.width - ruler) / cols
         val strike = size.height * STRIKE
         val scale = pxPerTick()
@@ -119,6 +135,7 @@ fun ChartGrid(vm: EditorViewModel, modifier: Modifier) {
         fun left(lane: Int) = ruler + width * when {
             drums -> if (lane == KICK2) 0 else lane
             lane == OPEN -> 0
+            ghl -> ghlColumn(lane) + 1
             else -> lane + 1
         }
 
@@ -201,6 +218,7 @@ fun ChartGrid(vm: EditorViewModel, modifier: Modifier) {
             band(it.first, it.last, size.width - 6.dp.toPx(), 6.dp.toPx(), Color(0xFF7CFF8A))
         }
         val names = when {
+            ghl -> listOf("Open", "1", "2", "3")
             !drums -> listOf("Open", "G", "R", "Y", "B", "O")
             mode == DrumMode.FIVE -> listOf("Kick", "R", "Y", "B", "O", "G")
             else -> listOf("Kick", "R", "Y", "B", "G")
@@ -210,23 +228,29 @@ fun ChartGrid(vm: EditorViewModel, modifier: Modifier) {
         }
 
         val hopos = if (drums) emptySet() else track.hopoTicks(vm.hopoThreshold)
+        val placed = if (ghl) track.notes.mapTo(HashSet()) { it.tick to it.lane } else emptySet()
         for (note in track.notes) {
             if (note.tick > to || note.tick + note.length < from) continue
             val open = if (drums) note.lane == 0 || note.lane == KICK2 else note.lane == OPEN
             val color = when {
                 drums -> drumColor(note.lane, mode)
                 open -> openColor
+                ghl -> if (ghlBlack(note.lane)) ghlBlackColor else ghlWhiteColor
                 else -> laneColors[note.lane]
             }
             val x = left(note.lane)
-            val center = y(note.tick)
+            val barre = ghl && !open && (note.tick to ghlPartner(note.lane)) in placed
+            val lift = if (barre) (if (ghlBlack(note.lane)) 1f else -1f) * noteHeight * 0.5f else 0f
+            val center = y(note.tick) + lift
             val noteLeft = if (open) ruler + width else x + 3.dp.toPx()
             val noteWidth = if (open) width * (cols - 1) else width - 6.dp.toPx()
             if (note.length > 0) {
                 val tail = 8.dp.toPx()
+                val shift = if (barre) (if (ghlBlack(note.lane)) -1f else 1f) * tail * 0.7f else 0f
+                val tailColor = if (ghl && ghlBlack(note.lane)) Color(0xFF8A8A8A) else color
                 drawRect(
-                    color.copy(alpha = 0.55f),
-                    Offset(x + width / 2 - tail / 2, y(note.tick + note.length)),
+                    tailColor.copy(alpha = 0.55f),
+                    Offset(x + width / 2 - tail / 2 + shift, y(note.tick + note.length)),
                     Size(tail, note.length * scale)
                 )
             }
@@ -240,12 +264,16 @@ fun ChartGrid(vm: EditorViewModel, modifier: Modifier) {
             if (open) drawRoundRect(color, Offset(x + 3.dp.toPx(), top.y), Size(width - 6.dp.toPx(), height), corner)
             if (note.flags and CYMBAL != 0) {
                 val stripe = Offset(x + 6.dp.toPx(), center - 1.5.dp.toPx())
+            if (ghl && !open) {
+                val rim = if (ghlBlack(note.lane)) Color.White else Color(0xFF6B7480)
+                drawRoundRect(rim, top, Size(noteWidth, height), corner, style = Stroke(1.5.dp.toPx()))
+            }
                 drawRect(Color.White, stripe, Size(width - 12.dp.toPx(), 3.dp.toPx()))
             }
             if (accent) drawRoundRect(Color.White, top, Size(noteWidth, height), corner, style = Stroke(1.5.dp.toPx()))
             val dot = Offset(x + width / 2, center)
-            if (note.tick in track.taps) drawCircle(Color.Black, noteHeight / 2.6f, dot)
-            else if (note.tick in hopos) drawCircle(Color.White, noteHeight / 2.6f, dot)
+            if (note.tick in track.taps) drawCircle(if (ghl) ghlTapDot else Color.Black, noteHeight / 2.6f, dot)
+            else if (note.tick in hopos) drawCircle(if (ghl) ghlHopoDot else Color.White, noteHeight / 2.6f, dot)
             if (track.star.any { note.tick >= it.tick && note.tick < it.tick + maxOf(it.length, 1) }) {
                 drawRoundRect(Color.Cyan, top, Size(noteWidth, height), corner, style = Stroke(2.dp.toPx()))
             }
