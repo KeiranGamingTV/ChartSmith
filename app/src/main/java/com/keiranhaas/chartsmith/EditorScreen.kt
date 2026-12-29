@@ -241,6 +241,9 @@ private fun Controls(vm: EditorViewModel) {
             Toggle("Ghost", vm.placeFlags and GHOST != 0) {
                 vm.placeFlags = (vm.placeFlags xor GHOST) and ACCENT.inv()
             }
+            if (vm.difficulty == "Expert") Toggle("2x kick", vm.twoKick) { vm.twoKick = !vm.twoKick }
+        }
+
         if (vm.isGhl && !vm.selectMode && !vm.syncMode) {
             Toggle("Black", vm.ghlPlace == 0) { vm.ghlPlace = 0 }
             Toggle("White", vm.ghlPlace == 1) { vm.ghlPlace = 1 }
