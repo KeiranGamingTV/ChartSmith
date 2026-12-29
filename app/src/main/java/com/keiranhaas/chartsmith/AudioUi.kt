@@ -2,6 +2,13 @@ package com.keiranhaas.chartsmith
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -29,32 +36,60 @@ import kotlin.math.roundToInt
 private val SPEEDS = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f)
 private val ADDABLE = listOf("song", "guitar", "bass", "rhythm", "keys", "drums", "vocals", "crowd")
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Transport(vm: EditorViewModel) {
     var mixer by rememberSaveable { mutableStateOf(false) }
     var tempo by rememberSaveable { mutableStateOf(false) }
 
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        Toggle(if (vm.playing) "Pause" else "Play", vm.playing) {
-            if (vm.playing) vm.pause() else vm.play()
-        }
+    var sheet by rememberSaveable { mutableStateOf(false) }
+
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        PlayButton(vm.playing) { if (vm.playing) vm.pause() else vm.play() }
         Clock(vm)
         Picker(vm.speed, SPEEDS, { "${(it * 100).roundToInt()}%" }) { vm.changeSpeed(it) }
+        Spacer(Modifier.weight(1f))
         Toggle("Loop", vm.loop != null) { vm.toggleLoop() }
-        Toggle("Metro", vm.metronome) { vm.metronome = !vm.metronome }
-        Toggle("Clicks", vm.noteClicks) { vm.noteClicks = !vm.noteClicks }
-        Tool("Mixer") { mixer = true }
-        Tool("Tempo") {
-            vm.pause()
-            tempo = true
-        }
+        IconBtn(AppIcons.Tune, "Playback settings") { sheet = true }
     }
     vm.loading?.let { Text(it, Modifier.padding(horizontal = 8.dp)) }
 
     val pending = rememberSaveable { mutableStateOf("song") }
     val picker = rememberLauncherForActivityResult(OpenDocument()) { uri ->
         if (uri != null) vm.addAudio(pending.value, uri)
+    }
+    if (sheet) {
+        ModalBottomSheet({ sheet = false }) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+                SwitchRow("Metronome", vm.metronome) { vm.metronome = it }
+                SwitchRow("Note clicks", vm.noteClicks) { vm.noteClicks = it }
+                if (vm.preview && !vm.isVocals) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Highway speed  %.2fx".format(java.util.Locale.US, vm.highwaySpeed), Modifier.weight(1f))
+                        Tool("−", vm.highwaySpeed > 0.5f) {
+                            vm.highwaySpeed = (vm.highwaySpeed - 0.25f).coerceAtLeast(0.5f)
+                        }
+                        Tool("+", vm.highwaySpeed < 3f) {
+                            vm.highwaySpeed = (vm.highwaySpeed + 0.25f).coerceAtMost(3f)
+                        }
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                SheetAction("Mixer…") {
+                    sheet = false
+                    mixer = true
+                }
+                SheetAction("Tempo and time signatures…") {
+                    sheet = false
+                    vm.pause()
+                    tempo = true
+                }
+            }
+        }
     }
     if (mixer) {
         MixerDialog(vm, { mixer = false }) {
@@ -67,12 +102,29 @@ fun Transport(vm: EditorViewModel) {
 }
 
 @Composable
+private fun SwitchRow(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onChange(!on) }.padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, Modifier.weight(1f))
+        Switch(on, onChange)
+    }
+}
+
+@Composable
+private fun SheetAction(label: String, onClick: () -> Unit) {
+    Text(label, Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 14.dp))
+}
+
+@Composable
 private fun Clock(vm: EditorViewModel) {
     val seconds = vm.audioSeconds(vm.cursor.toDouble()).coerceAtLeast(0.0)
     val minutes = (seconds / 60).toInt()
     Text(
         "%d:%05.2f".format(minutes, seconds - minutes * 60),
-        Modifier.padding(horizontal = 6.dp, vertical = 14.dp)
+        Modifier.padding(horizontal = 6.dp),
+        fontFamily = FontFamily.Monospace
     )
 }
 
