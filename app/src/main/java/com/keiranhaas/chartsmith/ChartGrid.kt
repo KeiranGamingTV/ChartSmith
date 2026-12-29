@@ -82,6 +82,8 @@ fun ChartGrid(vm: EditorViewModel, modifier: Modifier) {
                         vm.select(tick)
                         return
                     }
+                    if (position.x < ruler) return
+                    val column = ((position.x - ruler) / width).toInt().coerceIn(0, cols - 1)
                     if (ghl && column > 0) {
                         val fret = column - 1
                         val pool = if (long) ghlLanes(fret) else vm.ghlPlaced(fret)
@@ -262,12 +264,12 @@ fun ChartGrid(vm: EditorViewModel, modifier: Modifier) {
             val fade = if (ghost) 0.5f else 1f
             drawRoundRect(color.copy(alpha = (if (open) 0.7f else 1f) * fade), top, Size(noteWidth, height), corner)
             if (open) drawRoundRect(color, Offset(x + 3.dp.toPx(), top.y), Size(width - 6.dp.toPx(), height), corner)
-            if (note.flags and CYMBAL != 0) {
-                val stripe = Offset(x + 6.dp.toPx(), center - 1.5.dp.toPx())
             if (ghl && !open) {
                 val rim = if (ghlBlack(note.lane)) Color.White else Color(0xFF6B7480)
                 drawRoundRect(rim, top, Size(noteWidth, height), corner, style = Stroke(1.5.dp.toPx()))
             }
+            if (note.flags and CYMBAL != 0) {
+                val stripe = Offset(x + 6.dp.toPx(), center - 1.5.dp.toPx())
                 drawRect(Color.White, stripe, Size(width - 12.dp.toPx(), 3.dp.toPx()))
             }
             if (accent) drawRoundRect(Color.White, top, Size(noteWidth, height), corner, style = Stroke(1.5.dp.toPx()))
