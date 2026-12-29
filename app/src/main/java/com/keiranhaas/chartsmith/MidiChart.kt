@@ -9,6 +9,7 @@ data class MidiExtra(val order: List<String>, val raw: Map<String, RawTrack>)
 
 val MIDI_NAMES = linkedMapOf(
     "Single" to "PART GUITAR",
+    "GHL" to "PART GUITAR GHL",
     "DoubleBass" to "PART BASS",
     "DoubleRhythm" to "PART RHYTHM",
     "DoubleGuitar" to "PART GUITAR COOP",
@@ -17,6 +18,7 @@ val MIDI_NAMES = linkedMapOf(
 )
 
 private val BASES = intArrayOf(60, 72, 84, 96)
+private val GHL_BASES = intArrayOf(58, 70, 82, 94)
 private const val CONDUCTOR = "@conductor"
 private const val EVENTS = "@events"
 private const val DYNAMICS = "[ENABLE_CHART_DYNAMICS]"
@@ -52,7 +54,23 @@ private fun pair(events: List<MidiEvent>, known: (Int) -> Boolean, last: Int): P
     return held.sortedBy { it.start } to rest
 }
 
-private fun phrases(events: List<MidiEvent>, last: Int): Pair<List<Phrase>, List<MidiEvent>> {
+private fun ghlPitch(base: Int, lane: Int) = base + when (lane) {
+    OPEN -> 0
+    GHL_B3 -> 6
+    else -> lane + 1
+}
+
+private fun ghlLaneOf(offset: Int) = when (offset) {
+    0 -> OPEN
+    6 -> GHL_B3
+    else -> offset - 1
+}
+
+private fun phrases(
+    events: List<MidiEvent>,
+    last: Int,
+    modifiers: Set<Int> = setOf(1, 4)
+): Pair<List<Phrase>, List<MidiEvent>> {
     val open = HashMap<Pair<Int, Int>, Int>()
     val found = ArrayList<Phrase>()
     val raw = ArrayList<MidiEvent>()
@@ -62,7 +80,7 @@ private fun phrases(events: List<MidiEvent>, last: Int): Pair<List<Phrase>, List
             d[2].toInt() == 0 && d[3].toInt() == 0
         val diff = if (ok) d[4].toInt() and 0xFF else -1
         val modifier = if (ok) d[5].toInt() and 0xFF else -1
-        if (!ok || (modifier != 1 && modifier != 4) || (diff !in 0..3 && diff != 0xFF)) {
+        if (!ok || modifier !in modifiers || (diff !in 0..3 && diff != 0xFF)) {
             raw += e
             continue
         }
@@ -140,6 +158,10 @@ object MidiCodec {
                         tracks += found
                         mode = used
                         raw[name] = RawTrack(track.name, rest)
+                    } else if (inst == GHL) {
+                        val (found, rest) = readGhl(track.events, res, threshold)
+                        tracks += found
+                        raw[name] = RawTrack(track.name, rest)
                     } else {
                         val (found, rest) = readGuitar(inst, track.events, res, threshold)
                         tracks += found
@@ -209,6 +231,52 @@ object MidiCodec {
                 if (taps.any { tick >= it.start && tick <= it.end } || tapMarks.any { covers(it, tick) }) tapped += tick
             }
             result[DIFFICULTIES[d] + inst] = Track(notes, forced, tapped, star, solos)
+        }
+        return result to raw
+    }
+
+    private fun readGhl(
+        events: List<MidiEvent>,
+        res: Int,
+        threshold: Int
+    ): Pair<Map<String, Track>, List<MidiEvent>> {
+        val last = events.maxOfOrNull { it.tick } ?: 0
+        fun known(p: Int) = GHL_BASES.any { p in it..it + 8 } || p == 103 || p == 104 || p == 116
+        val (held, rest) = pair(events, ::known, last)
+        val (marks, raw) = phrases(rest, last, setOf(4))
+        val cutoff = res / 3
+        val star = held.filter { it.pitch == 116 }.map { Span(it.start, it.end - it.start) }
+        val solos = held.filter { it.pitch == 103 }.map { Span(it.start, it.end - it.start) }
+        val tapMarks = held.filter { it.pitch == 104 }
+        val result = LinkedHashMap<String, Track>()
+        for (d in 0..3) {
+            val base = GHL_BASES[d]
+            val taps = marks.filter { it.diff == d || it.diff == 0xFF }
+            val found = ArrayList<Note>()
+            for (h in held) {
+                val offset = h.pitch - base
+                if (offset !in 0..6) continue
+                val length = if (h.end - h.start < cutoff) 0 else h.end - h.start
+                found += Note(h.start, ghlLaneOf(offset), length)
+            }
+            val notes = found.groupBy { it.tick }.flatMap { (_, group) ->
+                val open = group.filter { it.lane == OPEN }
+                if (open.isNotEmpty()) listOf(open.maxByOrNull { it.length }!!) else group.distinctBy { it.lane }
+            }.sortedWith(compareBy({ it.tick }, { it.lane }))
+            if (notes.isEmpty()) continue
+            val natural = Track(notes = notes).hopoTicks(threshold)
+            val hopoMarks = held.filter { it.pitch == base + 7 }
+            val strumMarks = held.filter { it.pitch == base + 8 }
+            val forced = HashSet<Int>()
+            val tapped = HashSet<Int>()
+            for (tick in notes.map { it.tick }.distinct()) {
+                val hopo = hopoMarks.any { covers(it, tick) }
+                val strum = strumMarks.any { covers(it, tick) }
+                if (hopo && tick !in natural) forced += tick
+                else if (strum && !hopo && tick in natural) forced += tick
+                if (taps.any { tick >= it.start && tick <= it.end } || tapMarks.any { covers(it, tick) }) tapped += tick
+            }
+            result[DIFFICULTIES[d] + GHL] = Track(notes, forced, tapped, star, solos)
         }
         return result to raw
     }
@@ -308,6 +376,7 @@ object MidiCodec {
                         items += Item(e, rank, seq++)
                     }
                     if (inst == "Drums") writeDrums(chart, mode, res, raw, ::add)
+                    else if (inst == GHL) writeGhl(chart, res, threshold, ::add)
                     else writeGuitar(inst, chart, res, threshold, ::add)
                     raw?.events?.forEach { add(it, if (it.isNoteOff) 0 else 3) }
                     out += MidiTrackData(raw?.name ?: key, sortItems(items))
@@ -438,6 +507,39 @@ object MidiCodec {
                 val next = ticks.getOrNull(index + 1)
                 val length = maxOf(1, minOf(res / 16, (next ?: Int.MAX_VALUE) - tick))
                 val pitch = base + if (tick !in natural) 5 else 6
+                on(add, tick, pitch)
+                off(add, tick + length, pitch)
+            }
+        }
+        spans(add, 116, star)
+        spans(add, 103, solos)
+    }
+
+    private fun writeGhl(
+        chart: Chart,
+        res: Int,
+        threshold: Int,
+        add: (MidiEvent, Int) -> Unit
+    ) {
+        val star = ArrayList<Span>()
+        val solos = ArrayList<Span>()
+        for (d in 0..3) {
+            val track = chart.tracks[DIFFICULTIES[d] + GHL] ?: continue
+            star += track.star
+            solos += track.solos
+            val base = GHL_BASES[d]
+            noteEvents(track, res, res / 4, { ghlPitch(base, it.lane) }, { 100 }, add)
+            val ticks = track.notes.map { it.tick }.distinct()
+            for ((first, last) in runs(ticks, track.taps)) {
+                add(phraseEvent(first, d, 4, true), 2)
+                add(phraseEvent(last, d, 4, false), 4)
+            }
+            val natural = Track(notes = track.notes).hopoTicks(threshold)
+            for (tick in track.forced.sorted()) {
+                val index = ticks.binarySearch(tick)
+                val next = ticks.getOrNull(index + 1)
+                val length = maxOf(1, minOf(res / 16, (next ?: Int.MAX_VALUE) - tick))
+                val pitch = base + if (tick !in natural) 7 else 8
                 on(add, tick, pitch)
                 off(add, tick + length, pitch)
             }
