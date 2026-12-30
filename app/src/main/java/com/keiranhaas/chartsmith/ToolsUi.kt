@@ -45,10 +45,12 @@ fun MoreMenu(vm: EditorViewModel, onInfo: () -> Unit) {
                 onInfo()
             })
             if (!vm.isVocals) {
-                DropdownMenuItem({ Text(if (vm.preview) "Hide highway preview" else "Highway preview") }, {
-                    open = false
-                    vm.preview = !vm.preview
-                })
+                DropdownMenuItem(
+                    { Text(if (vm.preview) "Hide highway preview" else "Highway preview") },
+                    {
+                        open = false
+                        vm.preview = !vm.preview
+                    })
                 DropdownMenuItem({ Text("Auto-reduce…") }, {
                     open = false
                     vm.toolDialog = "reduce"
@@ -69,6 +71,7 @@ fun MoreMenu(vm: EditorViewModel, onInfo: () -> Unit) {
                 open = false
                 vm.restoreOriginal()
             })
+        }
     }
 }
 
